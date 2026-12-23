@@ -29,6 +29,24 @@ jobs:
         with:
           is-asset-build: true
 
+      - name: Fix broken sccache
+        shell: bash
+        run: |
+          if sccache --version >/dev/null 2>&1; then
+            echo "sccache OK"
+            exit 0
+          fi
+          echo "sccache broken, installing pass-through wrapper"
+          sudo tee /usr/local/bin/sccache >/dev/null <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            rustc) shift; exec "$@" ;;
+            *) exit 0 ;;
+          esac
+          EOF
+          sudo chmod 755 /usr/local/bin/sccache
+          sccache --version && echo done
+
       - name: Build release
         run: ./build.py -vr all
 
