@@ -1,8 +1,17 @@
 import pathlib
 import re
 import shutil
+import subprocess
 
 root = pathlib.Path(".")
+
+# 0. 双保险清理坏掉的 sccache
+for p in ("/usr/local/bin/sccache", "/usr/bin/sccache"):
+    try:
+        subprocess.run(["sudo", "rm", "-f", p], check=False)
+    except Exception:
+        pass
+print("cleaned sccache")
 
 
 def sub(path, old, new, required=False):
@@ -41,7 +50,7 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-# 1. 图标文件必须存在且非空
+# 1. 图标校验
 art_rel = "app/core/src/main/res/drawable/ic_launcher_art.png"
 art = root / art_rel
 if not art.exists() or art.stat().st_size == 0:
@@ -57,7 +66,7 @@ for fp in (root / "app").rglob("*"):
         if "ic_launcher_art_outline" in s:
             fp.write_text(s.replace("ic_launcher_art_outline", "ic_launcher_art"), encoding="utf-8")
 
-# 3. 保留核心层的更新关闭、颜色、深色、图标资源映射
+# 3. core 层颜色、关闭更新、图标资源
 sub("app/core/src/main/res/values/colors.xml",
     '<color name="ic_launcher_background">#00AF9C</color>',
     '<color name="ic_launcher_background">#0B1220</color>')
@@ -100,7 +109,7 @@ for rel in (
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(launcher, encoding="utf-8")
 
-# 4. 清理 core 里的 Magisk 显示文字与旧图标引用
+# 4. core 去 Magisk 文案
 def debrand_xml_text(text):
     def repl(m):
         inner = m.group(0)
@@ -114,7 +123,6 @@ for fp in (root / "app/core/src/main/res").glob("values*/strings.xml"):
     ns = debrand_xml_text(txt)
     if ns != txt:
         fp.write_text(ns, encoding="utf-8")
-        print("debranded " + str(fp.relative_to(root)))
 
 kt_icon_re = re.compile(
     r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
@@ -138,7 +146,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 5. 清理 core AndroidManifest，避免引用被替换掉的旧 UI Activity
+# 5. 清理 core manifest 里的旧 UI Activity（避免引用被删掉的 Compose 页面）
 core_manifest = root / "app/core/src/main/AndroidManifest.xml"
 if core_manifest.exists():
     cm = core_manifest.read_text(encoding="utf-8")
@@ -148,9 +156,8 @@ if core_manifest.exists():
     cm = re.sub(r"<receiver\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</receiver>", "", cm)
     cm = re.sub(r"<provider\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</provider>", "", cm)
     core_manifest.write_text(cm, encoding="utf-8")
-    print("cleaned core manifest UI entries")
 
-# 6. 彻底重建独立 app/apk 模块：纯 Android View，无 Compose
+# 6. 重建完全独立的 app/apk（纯 Android View，无 Compose）
 apk_dir = root / "app/apk"
 if apk_dir.exists():
     shutil.rmtree(apk_dir)
@@ -158,7 +165,6 @@ if apk_dir.exists():
 (apk_dir / "src/main/java/com/yuchuan/nex").mkdir(parents=True, exist_ok=True)
 (apk_dir / "src/main/res/values").mkdir(parents=True, exist_ok=True)
 
-# 6.1 build.gradle.kts（纯 Android 应用，依赖 :core 获取核心二进制）
 build_gradle = '''plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -174,6 +180,12 @@ android {
         targetSdk = 36
         versionCode = 31100
         versionName = "1.0.0"
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {
@@ -199,12 +211,12 @@ dependencies {
 '''
 (apk_dir / "build.gradle.kts").write_text(build_gradle, encoding="utf-8")
 
-# 6.2 AndroidManifest.xml（独立入口，无 Magisk UI 痕迹）
 manifest_xml = '''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher_art"
         android:roundIcon="@drawable/ic_launcher_art"
         android:label="屿川 Nex"
@@ -228,7 +240,6 @@ manifest_xml = '''<?xml version="1.0" encoding="utf-8"?>
 '''
 (apk_dir / "src/main/AndroidManifest.xml").write_text(manifest_xml, encoding="utf-8")
 
-# 6.3 独立 WebUI Activity
 webui_kt = r'''package com.yuchuan.nex
 
 import android.annotation.SuppressLint
@@ -350,7 +361,6 @@ class WebUiActivity : Activity() {
 '''
 (apk_dir / "src/main/java/com/yuchuan/nex/WebUiActivity.kt").write_text(webui_kt, encoding="utf-8")
 
-# 6.4 独立主界面（KSU 风格 4 栏 + Boot 修补 + 模块/SU/WebUI）
 main_kt = r'''package com.yuchuan.nex
 
 import android.app.Activity
@@ -581,7 +591,6 @@ class NexMainActivity : Activity() {
             31100L
         }
 
-        // 顶部工作状态卡
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -613,7 +622,6 @@ class NexMainActivity : Activity() {
         })
         parent.addView(statusCard)
 
-        // 品牌卡（彩色图标）
         val brandCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -653,7 +661,6 @@ class NexMainActivity : Activity() {
         brandCard.addView(brandCol)
         parent.addView(brandCard)
 
-        // 系统信息卡
         val infoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -669,7 +676,6 @@ class NexMainActivity : Activity() {
         addInfoRow(infoCard, "◎", "系统指纹", Build.FINGERPRINT ?: "-")
         parent.addView(infoCard)
 
-        // 安全状态卡
         val secCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -695,7 +701,6 @@ class NexMainActivity : Activity() {
         addInfoRow(secCard, "≡", "Seccomp 状态", seccomp)
         parent.addView(secCard)
 
-        // 独立 Boot 修补卡
         val patchCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -1322,7 +1327,12 @@ class NexMainActivity : Activity() {
         copyIfExists(File(nativeDir, "libmagisk.so"), magiskBin)
         copyIfExists(File(nativeDir, "libmagisk32.so"), magisk32)
         if (!copyIfExists(File(nativeDir, "libstub.so"), stubApk)) {
-            copyIfExists(File(filesDir, "stub.apk"), stubApk)
+            try {
+                assets.open("stub.apk").use { input ->
+                    FileOutputStream(stubApk).use { output -> input.copyTo(output) }
+                }
+            } catch (_: Exception) {
+            }
         }
 
         if (hasRamdisk && magiskInit.exists()) {
@@ -1435,13 +1445,4 @@ class NexMainActivity : Activity() {
 '''
 (apk_dir / "src/main/java/com/yuchuan/nex/NexMainActivity.kt").write_text(main_kt, encoding="utf-8")
 
-print("Rebuilt independent app/apk module for YuChuan Nex.")
-
-# 7. 清理可能残留的旧 app/apk 引用设置（settings.gradle.kts 仍包含 :apk）
-settings_gradle = root / "settings.gradle.kts"
-if settings_gradle.exists():
-    sg = settings_gradle.read_text(encoding="utf-8")
-    if ':apk' not in sg:
-        print("WARNING: :apk not in settings.gradle.kts")
-    else:
-        print("settings.gradle.kts keeps :apk module")
+print("All YuChuan Nex independent manager patches applied.")
