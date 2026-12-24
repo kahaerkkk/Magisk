@@ -23,24 +23,41 @@ jobs:
       - name: Prepare sccache stub
         shell: bash
         run: |
-          sudo tee /usr/local/bin/sccache >/dev/null <<'EOF'
+          sccache --stop-server >/dev/null 2>&1 || true
+          pkill -9 -f sccache >/dev/null 2>&1 || true
+          sudo rm -f /usr/local/bin/sccache /usr/bin/sccache || true
+
+          cat > /tmp/sccache_stub <<'EOF'
           #!/bin/sh
-          if [ "$1" = "-s" ] || [ "$1" = "--show-stats" ]; then
-            echo "Compile requests                     0"
-            echo "Compile requests executed            0"
-            exit 0
-          fi
-          if [ "$1" = "--version" ]; then
-            echo "sccache 0.8.0 (stub)"
-            exit 0
-          fi
-          exit 0
+          case "$1" in
+            -s|--show-stats)
+              echo "Compile requests                     0"
+              echo "Compile requests executed            0"
+              exit 0
+              ;;
+            --version|-V)
+              echo "sccache stub"
+              exit 0
+              ;;
+            *)
+              if [ "$#" -gt 0 ]; then
+                shift
+                exec "$@"
+              fi
+              exit 0
+              ;;
+          esac
           EOF
+
+          sudo mv -f /tmp/sccache_stub /usr/local/bin/sccache
           sudo chmod 755 /usr/local/bin/sccache
+
           echo "RUSTC_WRAPPER=" >> $GITHUB_ENV
           echo "RUSTC_WORKSPACE_WRAPPER=" >> $GITHUB_ENV
           echo "SCCACHE_DISABLE=1" >> $GITHUB_ENV
+
           sccache --version
+          sccache -s
 
       - name: Apply YuChuan Nex branding
         run: python3 .github/branding.py
