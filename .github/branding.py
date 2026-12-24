@@ -40,7 +40,30 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-# 1. 图标文件必须存在且非空
+def clear_kotlin_fun_body(text, fun_name):
+    pattern = re.compile(rf"(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*(?::\s*[^{{]+)?\{{)")
+    m = pattern.search(text)
+    if not m:
+        return text, False
+    brace_start = text.find("{", m.start())
+    if brace_start == -1:
+        return text, False
+    depth = 0
+    end = None
+    for i in range(brace_start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if not end:
+        return text, False
+    return text[:brace_start] + "{\n    }" + text[end:], True
+
+
+# 1. 图标文件校验
 art_rel = "app/core/src/main/res/drawable/ic_launcher_art.png"
 art = root / art_rel
 if not art.exists() or art.stat().st_size == 0:
@@ -78,7 +101,7 @@ regex_sub(theme_kt,
           r"val\s+isDarkTheme\s*=\s*mode\.isDark\([^)]*\)",
           "val isDarkTheme = true")
 
-# 4. 资源映射与自适应图标三件套
+# 4. 资源映射与自适应图标
 regex_sub("app/core/src/main/res/values/resources.xml",
           r'(<drawable\s+name="ic_launcher">)@drawable/[^<]+(</drawable>)',
           r'\g<1>@drawable/ic_launcher_art\g<2>')
@@ -112,7 +135,7 @@ for rel in (
         p.write_text(adaptive_xml, encoding="utf-8")
         print("patched " + rel)
 
-# 5. 替换 Kotlin / XML 旧图标引用
+# 5. 替换旧图标引用
 kt_icon_re = re.compile(
     r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
 )
@@ -134,7 +157,51 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. HomeScreen.kt：移除通知卡与支持区，保留 AppCard
+# 6. 修复首页灰色方块：给包含 ic_launcher_art 的 Icon( 加 tint = Unspecified
+def fix_icon_tint(text):
+    out = []
+    i = 0
+    while True:
+        m = re.search(r"Icon\s*\(", text[i:])
+        if not m:
+            out.append(text[i:])
+            break
+        start = i + m.start()
+        open_p = i + m.end() - 1
+        depth = 0
+        end = None
+        for j in range(open_p, len(text)):
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = j + 1
+                    break
+        if not end:
+            out.append(text[i:])
+            break
+        call = text[start:end]
+        if "ic_launcher_art" in call and "tint" not in call:
+            call = call.replace(
+                "Icon(",
+                "Icon(tint = androidx.compose.ui.graphics.Color.Unspecified, ",
+                1,
+            )
+        out.append(text[i:start])
+        out.append(call)
+        i = end
+    return "".join(out)
+
+for base in ("app/apk/src/main/java", "app/core/src/main/java"):
+    for fp in (root / base).rglob("*.kt"):
+        s = fp.read_text(encoding="utf-8")
+        ns = fix_icon_tint(s)
+        if ns != s:
+            fp.write_text(ns, encoding="utf-8")
+            print("fixed icon tint: " + str(fp.relative_to(root)))
+
+# 7. HomeScreen.kt：去通知卡/支持区，换成 KSU 风格状态卡
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
 hs_path = root / hs
 if hs_path.exists():
@@ -163,32 +230,141 @@ if hs_path.exists():
                     break
         if end:
             indent = m.group(1)
-            s = s[:start] + indent + "second = {}," + s[end:]
+            s = s[:start] + indent + "second = { YuChuanStatusCard() }," + s[end:]
+
+    if "YuChuanStatusCard" not in s.split("private fun YuChuanStatusCard")[0]:
+        status_card = r'''
+@androidx.compose.runtime.Composable
+private fun YuChuanStatusCard() {
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c ->
+            val dp = c.resources.displayMetrics.density
+            val rootView = android.widget.LinearLayout(c).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 16 * dp
+                    setColor(android.graphics.Color.parseColor("#181A1F"))
+                }
+                layoutParams = android.view.ViewGroup.MarginLayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                }
+            }
+
+            fun addRow(k: String, v: String, valueColor: Int = android.graphics.Color.parseColor("#E6E8EC")) {
+                val row = android.widget.LinearLayout(c).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+                }
+                val tvKey = android.widget.TextView(c).apply {
+                    text = k
+                    textSize = 13f
+                    setTextColor(android.graphics.Color.parseColor("#9AA0A6"))
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 0.36f
+                    )
+                }
+                val tvVal = android.widget.TextView(c).apply {
+                    text = v
+                    textSize = 13f
+                    setTextColor(valueColor)
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 0.64f
+                    )
+                }
+                row.addView(tvKey)
+                row.addView(tvVal)
+                rootView.addView(row)
+            }
+
+            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (_: Exception) { false }
+            val enforced = try { android.os.SELinux.isSELinuxEnforced() } catch (_: Exception) { false }
+            val seccomp = try {
+                val st = java.io.File("/proc/self/status").readText()
+                val mm = Regex("Seccomp:\\s*(\\d+)").find(st)
+                if (mm?.groupValues?.getOrNull(1) == "2") "已启用" else "未启用"
+            } catch (_: Exception) { "未知" }
+
+            val title = android.widget.TextView(c).apply {
+                text = if (active) "工作中" else "未安装 / 未激活"
+                textSize = 18f
+                setTextColor(
+                    if (active) android.graphics.Color.parseColor("#4CAF50")
+                    else android.graphics.Color.parseColor("#F28B82")
+                )
+                setPadding(0, 0, 0, (8 * dp).toInt())
+            }
+            rootView.addView(title)
+            addRow("工作状态", if (active) "Root 环境已激活" else "Root 环境未激活",
+                if (active) android.graphics.Color.parseColor("#4CAF50")
+                else android.graphics.Color.parseColor("#F28B82"))
+            addRow("内核版本", System.getProperty("os.version") ?: "-")
+            addRow("设备型号", android.os.Build.MODEL ?: "-")
+            addRow("系统指纹", android.os.Build.FINGERPRINT ?: "-")
+            addRow("SELinux 状态", if (enforced) "强制执行" else "宽容模式")
+            addRow("Seccomp 状态", seccomp)
+            rootView
+        }
+    )
+}
+'''
+        s = s.rstrip() + "\n\n" + status_card + "\n"
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
 
-# 7. 隐藏日志 Tab（关键修复：只加在布尔判断锚点后，绝不替换 UI 分支的 Tab.LOG ->）
+# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
 ms_path = root / ms
 if ms_path.exists():
     t = ms_path.read_text(encoding="utf-8")
-    anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
-    if "Tab.LOG -> false" not in t and anchor in t:
-        idx = t.index(anchor)
-        nearby = t[max(0, idx - 250):idx + 250]
-        if "Tab.LOG ->" not in nearby:
-            t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
-            ms_path.write_text(t, encoding="utf-8")
-            print("patched " + ms)
-        else:
-            print("skipped Tab.LOG insertion: nearby Tab.LOG branch exists")
+    lines = t.splitlines(keepends=True)
+    out = []
+    found_modules = False
+    has_su_true = False
+    for line in lines:
+        if "Tab.MODULES ->" in line and "Screen(" not in line and "{" not in line:
+            ind = line[:len(line) - len(line.lstrip())]
+            out.append(f"{ind}Tab.MODULES -> true\n")
+            found_modules = True
+            continue
+        if "Tab.SUPERUSER ->" in line and "Screen(" not in line and "{" not in line:
+            ind = line[:len(line) - len(line.lstrip())]
+            out.append(f"{ind}Tab.SUPERUSER -> true\n")
+            has_su_true = True
+            continue
+        if "Tab.LOG ->" in line and "Screen(" not in line and "{" not in line:
+            ind = line[:len(line) - len(line.lstrip())]
+            out.append(f"{ind}Tab.LOG -> false\n")
+            continue
+        out.append(line)
+    if found_modules and not has_su_true:
+        for idx, l in enumerate(out):
+            if "Tab.MODULES -> true" in l:
+                ind = l[:len(l) - len(l.lstrip())]
+                out.insert(idx, f"{ind}Tab.SUPERUSER -> true\n")
+                break
+    t2 = "".join(out)
+    if t2 != t:
+        ms_path.write_text(t2, encoding="utf-8")
+        print("patched 4 tabs in " + ms)
 
-# 8. 移除更新设置（保持大括号平衡才删）
+# 9. 设置页移除更新通道 / 检查更新 / DoH
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
     v = ss_path.read_text(encoding="utf-8")
-    orig_v = v
+    for fn in (
+        "UpdateChannel", "UpdateChannelSection", "UpdateChecker", "CheckUpdate",
+        "UpdateItem", "Doh", "DoH", "DohToggle", "DohItem", "DnsOverHttps",
+    ):
+        v, ok = clear_kotlin_fun_body(v, fn)
+        if ok:
+            print(f"cleared function {fn} in {ss}")
+    v = re.sub(r"(?m)^[ \t]*(?:UpdateChannel\w*|Doh\w*|DnsOverHttps\w*)\s*\([^)]*\)\s*$", "", v)
+    # 兼容注释锚点移除
     for start_mark, end_mark in (
         ("        // Update Channel\n", "        // DoH Toggle\n"),
         ("        // Update Checker\n", "        // Download Path\n"),
@@ -197,29 +373,27 @@ if ss_path.exists():
             i = v.index(start_mark)
             j = v.index(end_mark)
             if i < j:
-                cand = v[:i] + v[j:]
-                if cand.count("{") == orig_v.count("{") and cand.count("}") == orig_v.count("}"):
-                    v = cand
-    if v != ss_path.read_text(encoding="utf-8"):
-        ss_path.write_text(v, encoding="utf-8")
-        print("patched " + ss)
+                v = v[:i] + v[j:]
+    ss_path.write_text(v, encoding="utf-8")
+    print("patched " + ss)
 
-# 9. 全局去硬编码 Magisk 显示文本
-for fp in (root / "app/core/src/main/res").glob("values*/strings.xml"):
+# 10. 全局彻底去 Magisk 显示文本
+def debrand_xml_text(text):
+    def repl(m):
+        inner = m.group(0)
+        if "http://" in inner or "https://" in inner or "com.topjohnwu" in inner:
+            return inner
+        return inner.replace("Magisk", "屿川 Nex")
+    return re.sub(r"(?<=>)[^<>]+(?=<)", repl, text)
+
+for fp in (root / "app").rglob("strings.xml"):
+    if "values" not in fp.parent.name:
+        continue
     txt = fp.read_text(encoding="utf-8")
-    lines = []
-    changed = False
-    for line in txt.splitlines(keepends=True):
-        if "http://" in line or "https://" in line or "com.topjohnwu" in line:
-            lines.append(line)
-        elif "Magisk" in line:
-            lines.append(line.replace("Magisk", "屿川 Nex"))
-            changed = True
-        else:
-            lines.append(line)
-    if changed:
-        fp.write_text("".join(lines), encoding="utf-8")
-        print("debranded " + str(fp.relative_to(root)))
+    ns = debrand_xml_text(txt)
+    if ns != txt:
+        fp.write_text(ns, encoding="utf-8")
+        print("debranded strings: " + str(fp.relative_to(root)))
 
 for fp in (root / "app/core/src/main/res").rglob("*.xml"):
     if "strings.xml" in fp.name:
@@ -254,13 +428,18 @@ for base in ("app/apk/src/main/java", "app/core/src/main/java"):
             ):
                 lines.append(line)
                 continue
-            if '"Magisk"' in line or '"Magisk-' in line:
-                nl = line.replace('"Magisk"', '"屿川 Nex"').replace('"Magisk-', '"屿川 Nex-')
-                if nl != line:
-                    changed = True
-                lines.append(nl)
-            else:
-                lines.append(line)
+            nl = line
+            for old_s, new_s in (
+                ('"Magisk"', '"屿川 Nex"'),
+                ('"Magisk-"', '"屿川 Nex-"'),
+                ('"Magisk "', '"屿川 Nex "'),
+                ('" Magisk"', '" 屿川 Nex"'),
+            ):
+                if old_s in nl:
+                    nl = nl.replace(old_s, new_s)
+            if nl != line:
+                changed = True
+            lines.append(nl)
         if changed:
             fp.write_text("".join(lines), encoding="utf-8")
             print("debranded kt UI text: " + str(fp.relative_to(root)))
@@ -269,7 +448,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 10. 模块 WebUI（加固版，编译零风险）
+# 11. 模块 WebUI（仅存在 webroot/index.html 的模块显示）
 webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
 webui_kt = r'''package com.topjohnwu.magisk.ui.webui
 
@@ -389,12 +568,11 @@ class WebUiActivity : Activity() {
     }
 }
 '''
-write_file_path = root / webui_kt_rel
-write_file_path.parent.mkdir(parents=True, exist_ok=True)
-write_file_path.write_text(webui_kt, encoding="utf-8")
+wp = root / webui_kt_rel
+wp.parent.mkdir(parents=True, exist_ok=True)
+wp.write_text(webui_kt, encoding="utf-8")
 print("created WebUiActivity.kt")
 
-# 注册 Activity
 manifest_candidates = [
     "app/apk/src/main/AndroidManifest.xml",
     "app/core/src/main/AndroidManifest.xml",
@@ -416,7 +594,7 @@ for rel in manifest_candidates:
             print("registered WebUiActivity in " + rel)
             break
 
-# 安全注入 ModuleScreen.kt（反射取 id，避免任何 Unresolved reference）
+# 模块列表注入 WebUI 按钮
 mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
 mod_path = root / mod_screen_rel
 if mod_path.exists():
@@ -427,10 +605,15 @@ if mod_path.exists():
 private fun YuChuanWebUiButton(moduleObj: Any?) {
     if (moduleObj == null) return
     val moduleId = try {
-        val m = moduleObj.javaClass.methods.firstOrNull {
-            it.name == "getId" && it.parameterTypes.isEmpty()
+        val methods = moduleObj.javaClass.methods
+        val direct = methods.firstOrNull { it.name == "getId" && it.parameterTypes.isEmpty() }
+            ?.invoke(moduleObj) as? String
+        direct ?: run {
+            val inner = methods.firstOrNull { it.name == "getModule" && it.parameterTypes.isEmpty() }
+                ?.invoke(moduleObj)
+            inner?.javaClass?.methods?.firstOrNull { it.name == "getId" && it.parameterTypes.isEmpty() }
+                ?.invoke(inner) as? String
         }
-        m?.invoke(moduleObj) as? String
     } catch (_: Exception) {
         null
     } ?: return
@@ -473,7 +656,7 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
 '''
         blacklist = {"Modifier", "modifier", "state", "uiState", "viewModel", "true", "false", "null"}
         injected = False
-        matches = list(re.finditer(r"(?m)^([ \t]*)(ModuleCard|ModuleItem)\s*\(", ms_txt))
+        matches = list(re.finditer(r"(?m)^([ \t]*)(ModuleCard|ModuleItem|ModuleCardItem|LocalModuleCard)\s*\(", ms_txt))
         for call_m in matches:
             line_start = call_m.start()
             prev_line_start = ms_txt.rfind("\n", 0, line_start) + 1
@@ -512,7 +695,7 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
                 if bclose:
                     end_idx = bclose
             call_text = ms_txt[line_start:end_idx]
-            args_text = ms_txt[open_idx+1:close_idx-1]
+            args_text = ms_txt[open_idx + 1:close_idx - 1]
             var_name = None
             nm = re.search(r"\b(?:module|localModule|item)\s*=\s*([A-Za-z_]\w*)", args_text)
             if nm:
