@@ -41,7 +41,6 @@ def regex_sub(path, pattern, repl, required=False):
 
 
 def clear_unit_composable_body(text, fun_name):
-    # 只匹配没有显式返回类型的函数（Composable 默认 Unit），避免清空 Boolean 等函数导致编译失败
     pattern = re.compile(rf"(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*)\{{")
     m = pattern.search(text)
     if not m:
@@ -158,7 +157,7 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. 修复首页图标灰色方块（合法设置 tint = Color.Unspecified）
+# 6. 修复首页图标灰色方块（先清理尾随逗号，避免双逗号语法错）
 def fix_icon_tint(text):
     out = []
     i = 0
@@ -186,12 +185,21 @@ def fix_icon_tint(text):
         if "ic_launcher_art" in call:
             if re.search(r"\btint\s*=", call):
                 call = re.sub(
-                    r"tint\s*=\s*[^,)]+",
+                    r"tint\s*=\s*[^,)\n]+",
                     "tint = androidx.compose.ui.graphics.Color.Unspecified",
                     call,
+                    count=1,
                 )
             else:
-                call = call[:-1] + ",\n        tint = androidx.compose.ui.graphics.Color.Unspecified\n    )"
+                open_idx = call.find("(")
+                inner = call[open_idx + 1 : -1].rstrip()
+                if inner.endswith(","):
+                    inner = inner[:-1].rstrip()
+                call = (
+                    call[: open_idx + 1]
+                    + inner
+                    + ",\n        tint = androidx.compose.ui.graphics.Color.Unspecified\n    )"
+                )
         out.append(text[i:start])
         out.append(call)
         i = end
@@ -277,15 +285,15 @@ private fun YuChuanStatusCard() {
                 rootView.addView(row)
             }
 
-            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (_: Throwable) { false }
+            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (e: Throwable) { false }
             val enforced = try {
                 java.io.File("/sys/fs/selinux/enforce").readText().trim() == "1"
-            } catch (_: Throwable) { false }
+            } catch (e: Throwable) { false }
             val seccomp = try {
                 val st = java.io.File("/proc/self/status").readText()
                 val mm = Regex("Seccomp:\\s*(\\d+)").find(st)
                 if (mm?.groupValues?.getOrNull(1) == "2") "已启用" else "未启用"
-            } catch (_: Throwable) { "未知" }
+            } catch (e: Throwable) { "未知" }
 
             val title = android.widget.TextView(c).apply {
                 text = if (active) "工作中" else "未安装 / 未激活"
@@ -326,24 +334,24 @@ if ms_path.exists():
     has_su_true = False
     for line in lines:
         if "Tab.MODULES ->" in line and "Screen(" not in line and "{" not in line:
-            ind = line[:len(line) - len(line.lstrip())]
+            ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.MODULES -> true\n")
             found_modules = True
             continue
         if "Tab.SUPERUSER ->" in line and "Screen(" not in line and "{" not in line:
-            ind = line[:len(line) - len(line.lstrip())]
+            ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.SUPERUSER -> true\n")
             has_su_true = True
             continue
         if "Tab.LOG ->" in line and "Screen(" not in line and "{" not in line:
-            ind = line[:len(line) - len(line.lstrip())]
+            ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.LOG -> false\n")
             continue
         out.append(line)
     if found_modules and not has_su_true:
         for idx, l in enumerate(out):
             if "Tab.MODULES -> true" in l:
-                ind = l[:len(l) - len(l.lstrip())]
+                ind = l[: len(l) - len(l.lstrip())]
                 out.insert(idx, f"{ind}Tab.SUPERUSER -> true\n")
                 break
     t2 = "".join(out)
@@ -351,7 +359,7 @@ if ms_path.exists():
         ms_path.write_text(t2, encoding="utf-8")
         print("patched 4 tabs in " + ms)
 
-# 9. 设置页移除更新通道 / 检查更新 / DoH（只清空无返回值的 UI 函数）
+# 9. 设置页移除更新通道 / 检查更新 / DoH
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
@@ -612,7 +620,7 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
             inner?.javaClass?.methods?.firstOrNull { it.name == "getId" && it.parameterTypes.isEmpty() }
                 ?.invoke(inner) as? String
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
         null
     } ?: return
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -628,7 +636,7 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
                 val out = p.inputStream.bufferedReader().use { it.readText() }
                 p.waitFor()
                 out.trim() == "YES"
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 false
             }
             hasWebUiState.value = ok
@@ -693,7 +701,7 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
                 if bclose:
                     end_idx = bclose
             call_text = ms_txt[line_start:end_idx]
-            args_text = ms_txt[open_idx + 1:close_idx - 1]
+            args_text = ms_txt[open_idx + 1 : close_idx - 1]
             var_name = None
             nm = re.search(r"\b(?:module|localModule|item)\s*=\s*([A-Za-z_]\w*)", args_text)
             if nm:
