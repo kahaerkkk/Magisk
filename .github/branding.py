@@ -46,7 +46,7 @@ art = root / art_rel
 if not art.exists() or art.stat().st_size == 0:
     raise SystemExit("missing or empty icon file: " + art_rel)
 
-# 2. 兜底清理已存在的 ic_launcher_art_outline
+# 2. 清理历史误替换
 for fp in (root / "app").rglob("*"):
     if fp.is_file() and fp.suffix in (".kt", ".xml", ".java"):
         s = fp.read_text(encoding="utf-8")
@@ -112,16 +112,17 @@ for rel in (
         p.write_text(adaptive_xml, encoding="utf-8")
         print("patched " + rel)
 
-# 5. 正确替换 Kotlin / XML 图标引用
+# 5. 替换 Kotlin / XML 旧图标引用
 kt_icon_re = re.compile(
     r"(?:com\.topjohnwu\.magisk\.)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
 )
-for fp in (root / "app/apk/src/main/java").rglob("*.kt"):
-    s = fp.read_text(encoding="utf-8")
-    ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
-    if ns != s:
-        fp.write_text(ns, encoding="utf-8")
-        print("patched kt icon ref: " + str(fp.relative_to(root)))
+for base in ("app/apk/src/main/java", "app/core/src/main/java"):
+    for fp in (root / base).rglob("*.kt"):
+        s = fp.read_text(encoding="utf-8")
+        ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
+        if ns != s:
+            fp.write_text(ns, encoding="utf-8")
+            print("patched kt icon ref: " + str(fp.relative_to(root)))
 
 xml_icon_re = re.compile(r"@drawable/ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b")
 for fp in (root / "app/core/src/main/res").rglob("*.xml"):
@@ -133,7 +134,7 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. HomeScreen.kt：移除通知卡与支持/关注区，保留 AppCard
+# 6. HomeScreen.kt：移除通知卡与支持区，保留 AppCard
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
 hs_path = root / hs
 if hs_path.exists():
@@ -245,7 +246,6 @@ for base in ("app/apk/src/main/java", "app/core/src/main/java"):
                 lines.append(line)
                 continue
             if '"Magisk"' in line or '"Magisk-' in line:
-                # 修复：这里末尾绝不加多余双引号
                 nl = line.replace('"Magisk"', '"屿川 Nex"').replace('"Magisk-', '"屿川 Nex-')
                 if nl != line:
                     changed = True
@@ -260,7 +260,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 10. 模块 WebUI 功能（仅存在 webroot/index.html 的模块显示入口）
+# 10. 模块 WebUI（修复 @Suppress 语法错误）
 webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
 webui_kt = r'''package com.topjohnwu.magisk.ui.webui
 
@@ -272,6 +272,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.File
 
+@Suppress("DEPRECATION", "SetJavaScriptEnabled")
 class WebUiActivity : Activity() {
 
     private lateinit var webView: WebView
@@ -310,9 +311,7 @@ class WebUiActivity : Activity() {
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.allowFileAccess = true
-        @Suppress("DEPRECATION")
         webView.settings.allowFileAccessFromFileURLs = true
-        @Suppress("DEPRECATION")
         webView.settings.allowUniversalAccessFromFileURLs = true
 
         webView.addJavascriptInterface(Bridge(), "__yuchuan_bridge")
@@ -350,7 +349,6 @@ class WebUiActivity : Activity() {
         setContentView(webView)
     }
 
-    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
@@ -468,19 +466,19 @@ private fun YuChuanWebUiButton(moduleId: String?) {
                 call_text = ms_txt[start:close_idx]
                 args_text = ms_txt[open_idx+1:close_idx-1]
                 var_name = None
-                nm = re.search(r"\bmodule\s*=\s*([A-Za-z_]\w*)", args_text)
+                nm = re.search(r"\b[A-Za-z_]\w*\s*=\s*([A-Za-z_]\w*)", args_text)
                 if nm:
                     var_name = nm.group(1)
                 else:
                     fm = re.match(r"\s*([A-Za-z_]\w*)", args_text)
                     if fm:
                         var_name = fm.group(1)
-                if not var_name:
-                    for cand in ("module", "localModule", "item", "m", "it"):
-                        if re.search(rf"\b{cand}\.id\b", ms_txt):
-                            var_name = cand
-                            break
-                if var_name:
+                if var_name == "it":
+                    prev = ms_txt[max(0, start - 400):start]
+                    lm = re.findall(r"\{[ \t]*([A-Za-z_]\w*)[ \t]*->", prev)
+                    if lm:
+                        var_name = lm[-1]
+                if var_name and var_name not in ("true", "false", "null"):
                     wrapped = (
                         f"{indent}androidx.compose.foundation.layout.Column {{\n"
                         f"{indent}    YuChuanWebUiButton({var_name}.id)\n"
