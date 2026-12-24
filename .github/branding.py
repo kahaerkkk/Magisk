@@ -5,7 +5,7 @@ import subprocess
 
 root = pathlib.Path(".")
 
-# 0. 清理坏掉的 sccache
+# 清理可能残留的坏 sccache（build.yml 已放占位脚本）
 for p in ("/usr/local/bin/sccache", "/usr/bin/sccache"):
     try:
         subprocess.run(["sudo", "rm", "-f", p], check=False)
@@ -154,21 +154,29 @@ if core_manifest.exists():
     cm = re.sub(r"<provider\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</provider>", "", cm)
     core_manifest.write_text(cm, encoding="utf-8")
 
-# 6. 重建完全独立的 app/apk（纯 Android View，无 Compose，适配 AGP 9 内置 Kotlin）
+# 6. 重建完全独立的 app/apk
 apk_dir = root / "app/apk"
 if apk_dir.exists():
     shutil.rmtree(apk_dir)
 
 (apk_dir / "src/main/java/com/yuchuan/nex").mkdir(parents=True, exist_ok=True)
-(apk_dir / "src/main/res/values").mkdir(parents=True, exist_ok=True)
+(apk_dir / "src/main/res/drawable").mkdir(parents=True, exist_ok=True)
 
+# 复制图标到 apk 资源目录，供 Manifest 使用
+shutil.copy2(art, apk_dir / "src/main/res/drawable/ic_launcher_art.png")
+
+# 适配 AGP 9 + SDK 37.2 + 核心库脱糖
 build_gradle = '''plugins {
     id("com.android.application")
 }
 
 android {
     namespace = "com.yuchuan.nex"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.yuchuan.nex"
@@ -184,21 +192,23 @@ android {
         }
     }
 
+    compileOptions {
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
         }
     }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
 }
 
 dependencies {
     implementation(project(":core"))
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 '''
 (apk_dir / "build.gradle.kts").write_text(build_gradle, encoding="utf-8")
