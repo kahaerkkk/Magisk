@@ -40,7 +40,7 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-def find_matching_paren(text, open_idx):
+def find_matching(text, open_idx, open_ch="(", close_ch=")"):
     depth = 0
     in_str = False
     quote = ""
@@ -83,9 +83,9 @@ def find_matching_paren(text, open_idx):
             quote = ch
             i += 1
             continue
-        if ch == "(":
+        if ch == open_ch:
             depth += 1
-        elif ch == ")":
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
                 return i
@@ -136,7 +136,7 @@ def split_top_level_args(arg_text):
     return args
 
 
-def convert_icon_to_image(text):
+def fix_icon_tint(text):
     out = []
     i = 0
     while True:
@@ -146,7 +146,7 @@ def convert_icon_to_image(text):
             break
         start = i + m.start()
         open_idx = i + m.end() - 1
-        close_idx = find_matching_paren(text, open_idx)
+        close_idx = find_matching(text, open_idx, "(", ")")
         if close_idx == -1:
             out.append(text[i:])
             break
@@ -154,38 +154,20 @@ def convert_icon_to_image(text):
         if "ic_launcher_art" in call:
             inner = text[open_idx + 1 : close_idx]
             args = split_top_level_args(inner)
-            filtered = [a for a in args if not re.match(r"^tint\s*=", a)]
-            new_inner = ", ".join(filtered)
-            call = f"Image({new_inner})"
+            if any(re.match(r"^tint\s*=", a) for a in args):
+                new_args = [
+                    "tint = androidx.compose.ui.graphics.Color.Unspecified"
+                    if re.match(r"^tint\s*=", a)
+                    else a
+                    for a in args
+                ]
+            else:
+                new_args = args + ["tint = androidx.compose.ui.graphics.Color.Unspecified"]
+            call = text[start : open_idx + 1] + "\n        " + ",\n        ".join(new_args) + "\n    " + text[close_idx:]
         out.append(text[i:start])
         out.append(call)
         i = close_idx + 1
     return "".join(out)
-
-
-def clear_composable_body(text, fun_name):
-    pat = re.compile(rf"(@Composable\s*(?:@\w+(?:\([^)]*\))?\s*)*)?(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*)\{{")
-    m = pat.search(text)
-    if not m:
-        return text, False
-    if m.group(1) is None:
-        return text, False
-    brace_start = text.find("{", m.start())
-    if brace_start == -1:
-        return text, False
-    depth = 0
-    end = None
-    for i in range(brace_start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                end = i + 1
-                break
-    if not end:
-        return text, False
-    return text[:brace_start] + "{\n    }" + text[end:], True
 
 
 # 1. 图标文件校验
@@ -282,14 +264,14 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. 首页图标改 Image，彩色显示不发灰（括号安全解析）
+# 6. 修复图标发灰：保留 Icon，安全追加 tint = Color.Unspecified
 for base in ("app/apk/src/main/java", "app/core/src/main/java"):
     for fp in (root / base).rglob("*.kt"):
         s = fp.read_text(encoding="utf-8")
-        ns = convert_icon_to_image(s)
+        ns = fix_icon_tint(s)
         if ns != s:
             fp.write_text(ns, encoding="utf-8")
-            print("converted launcher Icon to Image: " + str(fp.relative_to(root)))
+            print("fixed icon tint: " + str(fp.relative_to(root)))
 
 # 7. HomeScreen.kt：去通知卡/支持区，加 KSU 风格状态卡
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
@@ -335,6 +317,10 @@ private fun YuChuanStatusCard() {
                     cornerRadius = 16 * dp
                     setColor(android.graphics.Color.parseColor("#181A1F"))
                 }
+                layoutParams = android.view.ViewGroup.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
 
             fun addRow(k: String, v: String, valueColor: Int = android.graphics.Color.parseColor("#E6E8EC")) {
@@ -401,7 +387,7 @@ private fun YuChuanStatusCard() {
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
 
-# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志（绝不插重复分支）
+# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
 ms_path = root / ms
 if ms_path.exists():
@@ -439,18 +425,12 @@ if ms_path.exists():
         ms_path.write_text(t2, encoding="utf-8")
         print("patched 4 tabs in " + ms)
 
-# 9. 设置页移除更新通道 / 检查更新 / DoH（只清空确认的 @Composable Unit 函数）
+# 9. 设置页移除更新通道 / 检查更新 / DoH（带括号平衡保护）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
     v = ss_path.read_text(encoding="utf-8")
-    for fn in (
-        "UpdateChannel", "UpdateChannelSection", "UpdateChecker", "CheckUpdate",
-        "UpdateItem", "Doh", "DoH", "DohToggle", "DohItem", "DnsOverHttps",
-    ):
-        v, ok = clear_composable_body(v, fn)
-        if ok:
-            print(f"cleared composable {fn} in {ss}")
+    orig_v = v
     for start_mark, end_mark in (
         ("        // Update Channel\n", "        // DoH Toggle\n"),
         ("        // Update Checker\n", "        // Download Path\n"),
@@ -459,9 +439,17 @@ if ss_path.exists():
             i = v.index(start_mark)
             j = v.index(end_mark)
             if i < j:
-                v = v[:i] + v[j:]
-    ss_path.write_text(v, encoding="utf-8")
-    print("patched " + ss)
+                cand = v[:i] + v[j:]
+                if (
+                    cand.count("{") == orig_v.count("{")
+                    and cand.count("}") == orig_v.count("}")
+                    and cand.count("(") == orig_v.count("(")
+                    and cand.count(")") == orig_v.count(")")
+                ):
+                    v = cand
+    if v != ss_path.read_text(encoding="utf-8"):
+        ss_path.write_text(v, encoding="utf-8")
+        print("patched " + ss)
 
 # 10. 全局彻底去 Magisk 显示文本
 def debrand_xml_text(text):
@@ -680,7 +668,7 @@ for rel in manifest_candidates:
             print("registered WebUiActivity in " + rel)
             break
 
-# 模块 WebUI 按钮：只在 ModuleCard/ModuleItem 函数内部的按钮行注入，绝不包 Column
+# 模块 WebUI 按钮：只在 ModuleCard/ModuleItem 函数体内安全注入，绝不包 Column
 webui_helper = '''
 @androidx.compose.runtime.Composable
 private fun YuChuanWebUiButton(moduleObj: Any?) {
@@ -749,7 +737,6 @@ for fp in (root / "app/apk/src/main/java").rglob("*.kt"):
     brace_idx = txt.find("{", fm.end())
     if brace_idx == -1:
         continue
-    # 在函数体内找卸载/操作按钮锚点
     btn_m = re.search(r"(?m)^([ \t]*)(UninstallButton|ActionButton|ExecuteButton)\s*\(", txt[brace_idx:])
     if not btn_m:
         continue
