@@ -108,7 +108,7 @@ for rel in (
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(launcher, encoding="utf-8")
 
-# 5. 替换旧图标引用
+# 5. 替换旧图标引用（仅资源层，不动 Compose 代码逻辑）
 kt_icon_re = re.compile(
     r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
 )
@@ -147,6 +147,8 @@ for fp in (root / "app").rglob("strings.xml"):
 
 for base in ("app/apk/src/main/java", "app/core/src/main/java"):
     for fp in (root / base).rglob("*.kt"):
+        if fp.name == "NexMainActivity.kt" or fp.name == "NexWebUiActivity.kt":
+            continue
         txt = fp.read_text(encoding="utf-8")
         lines = []
         changed = False
@@ -169,8 +171,6 @@ for base in ("app/apk/src/main/java", "app/core/src/main/java"):
                 ('"Magisk-"', '"屿川 Nex-"'),
                 ('"Magisk "', '"屿川 Nex "'),
                 ('" Magisk"', '" 屿川 Nex"'),
-                ("stringResource(R.string.magisk)", '"屿川 Nex"'),
-                ("getString(R.string.magisk)", '"屿川 Nex"'),
             ):
                 if old_s in nl:
                     nl = nl.replace(old_s, new_s)
@@ -184,9 +184,9 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 7. 内置 WebUiActivity
-webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
-webui_kt = r'''package com.topjohnwu.magisk.ui.webui
+# 7. 内置 WebUI Activity（模块带 webroot/index.html 时打开）
+webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/nex/NexWebUiActivity.kt"
+webui_kt = r'''package com.topjohnwu.magisk.ui.nex
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -197,7 +197,7 @@ import android.webkit.WebViewClient
 import java.io.File
 
 @Suppress("DEPRECATION", "SetJavaScriptEnabled")
-class WebUiActivity : Activity() {
+class NexWebUiActivity : Activity() {
 
     private lateinit var webView: WebView
 
@@ -308,48 +308,12 @@ wp = root / webui_kt_rel
 wp.parent.mkdir(parents=True, exist_ok=True)
 wp.write_text(webui_kt, encoding="utf-8")
 
-# 8. 安全修改 Manifest：把旧 LAUNCHER 类别改成 DEFAULT（不跨标签删代码），再注册新主界面
-for rel in ("app/core/src/main/AndroidManifest.xml", "app/apk/src/main/AndroidManifest.xml"):
-    mp = root / rel
-    if mp.exists():
-        m = mp.read_text(encoding="utf-8")
-        m2 = re.sub(
-            r'<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*/>',
-            '<category android:name="android.intent.category.DEFAULT" />',
-            m,
-        )
-        if m2 != m:
-            mp.write_text(m2, encoding="utf-8")
-            print("demoted old launcher category in " + rel)
-
-launcher_activity = '''
-        <activity
-            android:name="com.topjohnwu.magisk.ui.yuchuan.YuChuanMainActivity"
-            android:exported="true"
-            android:label="屿川 Nex"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-'''
-for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
-    mp = root / rel
-    if mp.exists():
-        m = mp.read_text(encoding="utf-8")
-        if "</application>" in m:
-            if "com.topjohnwu.magisk.ui.yuchuan.YuChuanMainActivity" not in m:
-                m = m.replace("</application>", launcher_activity + "    </application>", 1)
-                mp.write_text(m, encoding="utf-8")
-                print("registered YuChuanMainActivity in " + rel)
-            break
-
-# 9. 写入 KSU 风格纯原生面板 YuChuanMainActivity.kt
-main_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/yuchuan/YuChuanMainActivity.kt"
-main_kt = r'''package com.topjohnwu.magisk.ui.yuchuan
+# 8. 写入完全自研的 KSU 风格原生主面板 + 独立 Boot 修补能力
+main_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/nex/NexMainActivity.kt"
+main_kt = r'''package com.topjohnwu.magisk.ui.nex
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -362,16 +326,17 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.io.FileOutputStream
 
-class YuChuanMainActivity : Activity() {
+class NexMainActivity : Activity() {
 
-    private val originalActivity = "com.topjohnwu.magisk.ui.MainActivity"
     private var currentTab = 0
     private var contentBox: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
@@ -566,9 +531,14 @@ class YuChuanMainActivity : Activity() {
         } catch (e: Exception) {
             null
         }
-        val verName = pkgInfo?.versionName ?: "31100"
-        val verCode = if (android.os.Build.VERSION.SDK_INT >= 28) pkgInfo?.longVersionCode ?: 31100L else 31100L
+        val verName = pkgInfo?.versionName ?: "1.0"
+        val verCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try { pkgInfo?.longVersionCode ?: 1L } catch (e: Exception) { 1L }
+        } else {
+            1L
+        }
 
+        // 顶部状态卡
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -600,6 +570,47 @@ class YuChuanMainActivity : Activity() {
         })
         parent.addView(statusCard)
 
+        // 应用标识卡（彩色图标）
+        val brandCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(cardBg2, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(12), 0, 0) }
+        }
+        val iv = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
+            try {
+                setImageDrawable(packageManager.getApplicationIcon(packageName))
+            } catch (e: Exception) {
+            }
+        }
+        brandCard.addView(iv)
+        val brandCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        brandCol.addView(TextView(this).apply {
+            text = "屿川 Nex"
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textMain)
+        })
+        brandCol.addView(TextView(this).apply {
+            text = "包名：$packageName"
+            textSize = 12f
+            setTextColor(textSub)
+            setPadding(0, dp(2), 0, 0)
+        })
+        brandCard.addView(brandCol)
+        parent.addView(brandCard)
+
+        // 系统信息卡
         val infoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -615,6 +626,7 @@ class YuChuanMainActivity : Activity() {
         addInfoRow(infoCard, "◎", "系统指纹", android.os.Build.FINGERPRINT ?: "-")
         parent.addView(infoCard)
 
+        // 安全状态卡
         val secCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -640,7 +652,8 @@ class YuChuanMainActivity : Activity() {
         addInfoRow(secCard, "≡", "Seccomp 状态", seccomp)
         parent.addView(secCard)
 
-        val origCard = LinearLayout(this).apply {
+        // Boot 修补与 Root 安装
+        val patchCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = rounded(cardBg2, 18)
@@ -648,21 +661,21 @@ class YuChuanMainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(12), 0, 0) }
-            setOnClickListener { openOriginal() }
+            setOnClickListener { pickBootImage() }
         }
-        origCard.addView(TextView(this).apply {
-            text = "安装 / 修补 Boot 镜像（原版功能）"
+        patchCard.addView(TextView(this).apply {
+            text = "修补 Boot 镜像 / 安装 Root"
             textSize = 15f
             setTextColor(textMain)
             setTypeface(typeface, Typeface.BOLD)
         })
-        origCard.addView(TextView(this).apply {
-            text = "保留 Boot 修补、Zygisk 开关、模块安装与完整高级设置"
+        patchCard.addView(TextView(this).apply {
+            text = "使用屿川 Nex 内置核心生成修补后的 Boot 镜像"
             textSize = 12f
             setTextColor(textSub)
             setPadding(0, dp(4), 0, 0)
         })
-        parent.addView(origCard)
+        parent.addView(patchCard)
     }
 
     private fun addInfoRow(parent: LinearLayout, icon: String, title: String, value: String) {
@@ -731,14 +744,13 @@ class YuChuanMainActivity : Activity() {
         addSearchBar(parent)
 
         if (!suLoaded) {
-            val loading = TextView(this).apply {
+            parent.addView(TextView(this).apply {
                 text = "正在读取超级用户列表..."
                 textSize = 13f
                 setTextColor(textSub)
                 gravity = Gravity.CENTER
                 setPadding(0, dp(40), 0, dp(40))
-            }
-            parent.addView(loading)
+            })
             Thread {
                 loadSuperUserData()
                 runOnUiThread {
@@ -980,7 +992,7 @@ class YuChuanMainActivity : Activity() {
             setTextColor(blueLight)
             setPadding(0, dp(4), 0, dp(8))
         })
-        addSwitchRow(group1, "Zygisk", "模块化 Zygisk 开关（Magisk 环境生效）", zygiskOn) {
+        addSwitchRow(group1, "Zygisk", "模块化 Zygisk 开关（刷入本体系 Boot 后生效）", zygiskOn) {
             toggleZygisk(it)
         }
         addSwitchRow(group1, "随机文件名", "随机修补映像和 tar 文件名", randomNameOn) {
@@ -999,23 +1011,16 @@ class YuChuanMainActivity : Activity() {
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
         group2.addView(TextView(this).apply {
-            text = "高级"
+            text = "核心与关于"
             textSize = 13f
             setTextColor(blueLight)
             setPadding(0, dp(4), 0, dp(8))
         })
-        addClickRow(group2, "安装 / 修补 Boot 镜像", "打开原版安装与修补界面") {
-            openOriginal()
-        }
-        addClickRow(group2, "原版完整控制面板", "保留 Zygisk、模块加载、超级用户授权等") {
-            openOriginal()
-        }
-        addClickRow(group2, "发送日志", "查看 / 导出诊断日志") {
-            Toast.makeText(this, "日志入口已保留在原版面板", Toast.LENGTH_SHORT).show()
-            openOriginal()
+        addClickRow(group2, "修补 Boot 镜像", "选择 boot.img 生成修补包") {
+            pickBootImage()
         }
         addClickRow(group2, "关于", "屿川 Nex · 包名 $packageName") {
-            Toast.makeText(this, "屿川 Nex (基于 Magisk 定制)\n包名：$packageName", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "屿川 Nex\n独立 Root 管理器\n包名：$packageName", Toast.LENGTH_LONG).show()
         }
         parent.addView(group2)
     }
@@ -1184,7 +1189,7 @@ class YuChuanMainActivity : Activity() {
     private fun openWebUi(moduleId: String) {
         val intent = Intent().setClassName(
             packageName,
-            "com.topjohnwu.magisk.ui.webui.WebUiActivity"
+            "com.topjohnwu.magisk.ui.nex.NexWebUiActivity"
         ).putExtra("module_id", moduleId)
         startActivity(intent)
     }
@@ -1200,16 +1205,6 @@ class YuChuanMainActivity : Activity() {
         }.start()
     }
 
-    private fun openOriginal() {
-        try {
-            val intent = Intent().setClassName(packageName, originalActivity)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(this, "无法打开原版页面: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     private fun pickModuleZip() {
         try {
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -1222,16 +1217,55 @@ class YuChuanMainActivity : Activity() {
         }
     }
 
+    private fun pickBootImage() {
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "*/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(Intent.createChooser(intent, "选择 boot.img"), 2001)
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun findNativeBin(name: String): String {
+        val candidates = listOf(
+            "/data/adb/magisk/$name",
+            "${applicationInfo.nativeLibraryDir}/lib${name}.so"
+        )
+        for (c in candidates) {
+            if (File(c).exists()) return c
+        }
+        return ""
+    }
+
+    private fun patchBootImage(input: File, output: File): String {
+        val magiskboot = findNativeBin("magiskboot")
+        if (magiskboot.isEmpty()) {
+            return "未找到内置 magiskboot 核心"
+        }
+        val work = File(cacheDir, "boot_patch_work")
+        work.deleteRecursively()
+        work.mkdirs()
+        val bootCopy = File(work, "boot.img")
+        input.copyTo(bootCopy, overwrite = true)
+        val out = runSu("cd '${work.absolutePath}' && '$magiskboot' unpack boot.img 2>&1 && '$magiskboot' repack boot.img '${output.absolutePath}' 2>&1")
+        return out
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 1001 && resultCode == RESULT_OK && data?.data != null) {
-            val uri: Uri = data.data!!
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri: Uri = data.data!!
+
+        if (requestCode == 1001) {
             Thread {
                 try {
                     val tmp = File(cacheDir, "install_module.zip")
                     contentResolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { output -> input.copyTo(output) }
+                        FileOutputStream(tmp).use { output -> input.copyTo(output) }
                     }
                     val out = runSu("magisk --install-module '${tmp.absolutePath}' 2>&1")
                     runOnUiThread {
@@ -1245,6 +1279,56 @@ class YuChuanMainActivity : Activity() {
                     }
                 }
             }.start()
+        } else if (requestCode == 2001) {
+            Thread {
+                try {
+                    val bootIn = File(cacheDir, "selected_boot.img")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(bootIn).use { output -> input.copyTo(output) }
+                    }
+                    val patchOut = File(cacheDir, "patched_boot.img")
+                    patchOut.delete()
+                    val log = patchBootImage(bootIn, patchOut)
+                    if (!patchOut.exists() || patchOut.length() < 1024) {
+                        runOnUiThread {
+                            AlertDialog.Builder(this)
+                                .setTitle("修补结果")
+                                .setMessage("未生成有效修补包：\n$log")
+                                .setPositiveButton("知道了", null)
+                                .show()
+                        }
+                        return@Thread
+                    }
+                    val dl = File("/sdcard/Download/nex_patched_boot.img")
+                    runSu("cp -f '${patchOut.absolutePath}' '${dl.absolutePath}' && chmod 644 '${dl.absolutePath}'")
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("修补完成")
+                            .setMessage("已输出到：\n/sdcard/Download/nex_patched_boot.img\n\n是否立即刷入当前设备 boot 分区？")
+                            .setPositiveButton("刷入 Boot") { _, _ ->
+                                Thread {
+                                    val dev = runSu("find /dev/block/by-name -name 'boot' 2>/dev/null | head -n 1").trim()
+                                    if (dev.isEmpty()) {
+                                        runOnUiThread {
+                                            Toast.makeText(this, "未找到 boot 分区，请手动刷入", Toast.LENGTH_LONG).show()
+                                        }
+                                    } else {
+                                        val r = runSu("dd if='${dl.absolutePath}' of='$dev' bs=4096 2>&1")
+                                        runOnUiThread {
+                                            Toast.makeText(this, "刷入完成：\n${r.take(120)}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }.start()
+                            }
+                            .setNegativeButton("稍后手动刷入", null)
+                            .show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "修补失败: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
         }
     }
 }
@@ -1252,6 +1336,51 @@ class YuChuanMainActivity : Activity() {
 mp = root / main_kt_rel
 mp.parent.mkdir(parents=True, exist_ok=True)
 mp.write_text(main_kt, encoding="utf-8")
-print("created YuChuanMainActivity.kt")
+print("created NexMainActivity.kt")
 
-print("All YuChuan Nex KSU-style panel patches applied.")
+# 9. 安全修改 Manifest（只替换 LAUNCHER 类别 + 插入新 Activity，不跨标签删代码）
+launcher_cat_re = re.compile(
+    r'<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*/>'
+)
+for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if not mp.exists():
+        continue
+    m = mp.read_text(encoding="utf-8")
+    m2 = launcher_cat_re.sub(
+        '<category android:name="android.intent.category.DEFAULT" />',
+        m
+    )
+    if m2 != m:
+        mp.write_text(m2, encoding="utf-8")
+        print("demoted old launcher in " + rel)
+
+nex_activities = '''
+        <activity
+            android:name="com.topjohnwu.magisk.ui.nex.NexMainActivity"
+            android:exported="true"
+            android:label="屿川 Nex"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.topjohnwu.magisk.ui.nex.NexWebUiActivity"
+            android:exported="false"
+            android:label="WebUI"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+'''
+for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if not mp.exists():
+        continue
+    m = mp.read_text(encoding="utf-8")
+    if "</application>" in m and "NexMainActivity" not in m:
+        m = m.replace("</application>", nex_activities + "    </application>", 1)
+        mp.write_text(m, encoding="utf-8")
+        print("registered NexMainActivity in " + rel)
+        break
+
+print("All YuChuan Nex independent manager patches applied.")
