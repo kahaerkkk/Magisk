@@ -20,14 +20,27 @@ jobs:
         with:
           is-asset-build: true
 
-      - name: Remove broken sccache
+      - name: Prepare sccache stub
         shell: bash
         run: |
-          sudo rm -f /usr/local/bin/sccache
-          sudo rm -f /usr/bin/sccache
+          sudo tee /usr/local/bin/sccache >/dev/null <<'EOF'
+          #!/bin/sh
+          if [ "$1" = "-s" ] || [ "$1" = "--show-stats" ]; then
+            echo "Compile requests                     0"
+            echo "Compile requests executed            0"
+            exit 0
+          fi
+          if [ "$1" = "--version" ]; then
+            echo "sccache 0.8.0 (stub)"
+            exit 0
+          fi
+          exit 0
+          EOF
+          sudo chmod 755 /usr/local/bin/sccache
           echo "RUSTC_WRAPPER=" >> $GITHUB_ENV
           echo "RUSTC_WORKSPACE_WRAPPER=" >> $GITHUB_ENV
-          echo "sccache removed"
+          echo "SCCACHE_DISABLE=1" >> $GITHUB_ENV
+          sccache --version
 
       - name: Apply YuChuan Nex branding
         run: python3 .github/branding.py
