@@ -114,7 +114,7 @@ for rel in (
 
 # 5. 替换 Kotlin / XML 旧图标引用
 kt_icon_re = re.compile(
-    r"(?:com\.topjohnwu\.magisk\.)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
+    r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
 )
 for base in ("app/apk/src/main/java", "app/core/src/main/java"):
     for fp in (root / base).rglob("*.kt"):
@@ -167,22 +167,28 @@ if hs_path.exists():
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
 
-# 7. 隐藏日志 Tab
+# 7. 隐藏日志 Tab（避免重复分支）
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
 ms_path = root / ms
 if ms_path.exists():
     t = ms_path.read_text(encoding="utf-8")
-    anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
-    if "Tab.LOG -> false" not in t and anchor in t:
-        t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
+    if "Tab.LOG ->" in t:
+        t = re.sub(r"Tab\.LOG\s*->[^\n]*", "Tab.LOG -> false", t, count=1)
         ms_path.write_text(t, encoding="utf-8")
-        print("patched " + ms)
+        print("patched existing Tab.LOG -> false")
+    else:
+        anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
+        if anchor in t:
+            t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
+            ms_path.write_text(t, encoding="utf-8")
+            print("patched " + ms)
 
-# 8. 移除更新设置
+# 8. 移除更新设置（保持大括号平衡才删）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
     v = ss_path.read_text(encoding="utf-8")
+    orig_v = v
     for start_mark, end_mark in (
         ("        // Update Channel\n", "        // DoH Toggle\n"),
         ("        // Update Checker\n", "        // Download Path\n"),
@@ -191,9 +197,12 @@ if ss_path.exists():
             i = v.index(start_mark)
             j = v.index(end_mark)
             if i < j:
-                v = v[:i] + v[j:]
-    ss_path.write_text(v, encoding="utf-8")
-    print("patched " + ss)
+                cand = v[:i] + v[j:]
+                if cand.count("{") == orig_v.count("{") and cand.count("}") == orig_v.count("}"):
+                    v = cand
+    if v != ss_path.read_text(encoding="utf-8"):
+        ss_path.write_text(v, encoding="utf-8")
+        print("patched " + ss)
 
 # 9. 全局去硬编码 Magisk 显示文本
 for fp in (root / "app/core/src/main/res").glob("values*/strings.xml"):
@@ -260,7 +269,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 10. 模块 WebUI（修复 @Suppress 语法错误）
+# 10. 模块 WebUI
 webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
 webui_kt = r'''package com.topjohnwu.magisk.ui.webui
 
@@ -385,21 +394,29 @@ write_file_path.parent.mkdir(parents=True, exist_ok=True)
 write_file_path.write_text(webui_kt, encoding="utf-8")
 print("created WebUiActivity.kt")
 
-manifest_path = root / "app/core/src/main/AndroidManifest.xml"
-if manifest_path.exists():
-    m = manifest_path.read_text(encoding="utf-8")
-    if "com.topjohnwu.magisk.ui.webui.WebUiActivity" not in m:
-        act = '''
+# 注册 Activity
+manifest_candidates = [
+    "app/apk/src/main/AndroidManifest.xml",
+    "app/core/src/main/AndroidManifest.xml",
+]
+act = '''
         <activity
             android:name="com.topjohnwu.magisk.ui.webui.WebUiActivity"
             android:exported="false"
-            android:label="WebUI" />
+            android:label="WebUI"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 '''
-        if "</application>" in m:
+for rel in manifest_candidates:
+    mp = root / rel
+    if mp.exists():
+        m = mp.read_text(encoding="utf-8")
+        if "com.topjohnwu.magisk.ui.webui.WebUiActivity" not in m and "</application>" in m:
             m = m.replace("</application>", act + "    </application>", 1)
-            manifest_path.write_text(m, encoding="utf-8")
-            print("registered WebUiActivity")
+            mp.write_text(m, encoding="utf-8")
+            print("registered WebUiActivity in " + rel)
+            break
 
+# 安全注入 ModuleScreen.kt（严格校验变量名，失败就跳过不破坏编译）
 mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
 mod_path = root / mod_screen_rel
 if mod_path.exists():
@@ -446,11 +463,17 @@ private fun YuChuanWebUiButton(moduleId: String?) {
     }
 }
 '''
+        blacklist = {"Modifier", "modifier", "state", "uiState", "viewModel", "true", "false", "null"}
         injected = False
-        call_m = re.search(r"(?m)^([ \t]*)(ModuleCard|ModuleItem)\s*\(", ms_txt)
-        if call_m and not ms_txt[call_m.start():call_m.start()+40].lstrip().startswith("fun "):
+        matches = list(re.finditer(r"(?m)^([ \t]*)(ModuleCard|ModuleItem)\s*\(", ms_txt))
+        for call_m in matches:
+            line_start = call_m.start()
+            # 跳过函数定义
+            prev_line_start = ms_txt.rfind("\n", 0, line_start) + 1
+            prefix = ms_txt[max(0, prev_line_start - 30):line_start]
+            if "fun " in prefix:
+                continue
             indent = call_m.group(1)
-            start = call_m.start()
             open_idx = ms_txt.find("(", call_m.start())
             depth = 0
             close_idx = None
@@ -462,36 +485,59 @@ private fun YuChuanWebUiButton(moduleId: String?) {
                     if depth == 0:
                         close_idx = idx + 1
                         break
-            if close_idx:
-                call_text = ms_txt[start:close_idx]
-                args_text = ms_txt[open_idx+1:close_idx-1]
-                var_name = None
-                nm = re.search(r"\b[A-Za-z_]\w*\s*=\s*([A-Za-z_]\w*)", args_text)
-                if nm:
-                    var_name = nm.group(1)
-                else:
-                    fm = re.match(r"\s*([A-Za-z_]\w*)", args_text)
-                    if fm:
-                        var_name = fm.group(1)
-                if var_name == "it":
-                    prev = ms_txt[max(0, start - 400):start]
+            if not close_idx:
+                continue
+            # 如果有尾随 lambda，一起包进去
+            end_idx = close_idx
+            rest = ms_txt[end_idx:]
+            ws_m = re.match(r"\s*\{", rest)
+            if ws_m:
+                brace_start = end_idx + ws_m.end() - 1
+                bdepth = 0
+                bclose = None
+                for idx in range(brace_start, len(ms_txt)):
+                    if ms_txt[idx] == "{":
+                        bdepth += 1
+                    elif ms_txt[idx] == "}":
+                        bdepth -= 1
+                        if bdepth == 0:
+                            bclose = idx + 1
+                            break
+                if bclose:
+                    end_idx = bclose
+            call_text = ms_txt[line_start:end_idx]
+            args_text = ms_txt[open_idx+1:close_idx-1]
+            var_name = None
+            nm = re.search(r"\b(?:module|localModule|item)\s*=\s*([A-Za-z_]\w*)", args_text)
+            if nm:
+                var_name = nm.group(1)
+            else:
+                fm = re.match(r"\s*([A-Za-z_]\w*)\s*(?:,|$|\n)", args_text)
+                if fm:
+                    var_name = fm.group(1)
+                elif re.match(r"\s*it\s*(?:,|$|\n)", args_text):
+                    prev = ms_txt[max(0, line_start - 500):line_start]
                     lm = re.findall(r"\{[ \t]*([A-Za-z_]\w*)[ \t]*->", prev)
                     if lm:
                         var_name = lm[-1]
-                if var_name and var_name not in ("true", "false", "null"):
-                    wrapped = (
-                        f"{indent}androidx.compose.foundation.layout.Column {{\n"
-                        f"{indent}    YuChuanWebUiButton({var_name}.id)\n"
-                        f"{indent}    {call_text.lstrip()}\n"
-                        f"{indent}}}"
-                    )
-                    ms_txt = ms_txt[:start] + wrapped + ms_txt[close_idx:]
-                    injected = True
+            if not var_name or var_name in blacklist:
+                continue
+            if not re.search(rf"\b{re.escape(var_name)}\.id\b", ms_txt):
+                continue
+            wrapped = (
+                f"{indent}androidx.compose.foundation.layout.Column {{\n"
+                f"{indent}    YuChuanWebUiButton({var_name}.id)\n"
+                f"{indent}    {call_text.lstrip()}\n"
+                f"{indent}}}"
+            )
+            ms_txt = ms_txt[:line_start] + wrapped + ms_txt[end_idx:]
+            injected = True
+            break
         if injected:
             ms_txt = ms_txt.rstrip() + "\n\n" + helper + "\n"
             mod_path.write_text(ms_txt, encoding="utf-8")
             print(f"patched WebUI button in {mod_screen_rel}")
         else:
-            print(f"WARNING: WebUI button anchor not found in {mod_screen_rel}")
+            print(f"WARNING: skipped unsafe WebUI injection in {mod_screen_rel}")
 
 print("All YuChuan Nex patches applied.")
