@@ -40,10 +40,135 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-def clear_unit_composable_body(text, fun_name):
-    pattern = re.compile(rf"(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*)\{{")
-    m = pattern.search(text)
+def find_matching_paren(text, open_idx):
+    depth = 0
+    in_str = False
+    quote = ""
+    in_line_comment = False
+    in_block_comment = False
+    i = open_idx
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                in_str = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch in ('"', "'"):
+            in_str = True
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def split_top_level_args(arg_text):
+    args = []
+    cur = []
+    depth = 0
+    in_str = False
+    quote = ""
+    i = 0
+    while i < len(arg_text):
+        ch = arg_text[i]
+        if in_str:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(arg_text):
+                cur.append(arg_text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                in_str = False
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = True
+            quote = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def convert_icon_to_image(text):
+    out = []
+    i = 0
+    while True:
+        m = re.search(r"\bIcon\s*\(", text[i:])
+        if not m:
+            out.append(text[i:])
+            break
+        start = i + m.start()
+        open_idx = i + m.end() - 1
+        close_idx = find_matching_paren(text, open_idx)
+        if close_idx == -1:
+            out.append(text[i:])
+            break
+        call = text[start : close_idx + 1]
+        if "ic_launcher_art" in call:
+            inner = text[open_idx + 1 : close_idx]
+            args = split_top_level_args(inner)
+            filtered = [a for a in args if not re.match(r"^tint\s*=", a)]
+            new_inner = ", ".join(filtered)
+            call = f"Image({new_inner})"
+        out.append(text[i:start])
+        out.append(call)
+        i = close_idx + 1
+    return "".join(out)
+
+
+def clear_composable_body(text, fun_name):
+    pat = re.compile(rf"(@Composable\s*(?:@\w+(?:\([^)]*\))?\s*)*)?(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*)\{{")
+    m = pat.search(text)
     if not m:
+        return text, False
+    if m.group(1) is None:
         return text, False
     brace_start = text.find("{", m.start())
     if brace_start == -1:
@@ -157,63 +282,16 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. 修复首页图标灰色方块（先清理尾随逗号，避免双逗号语法错）
-def fix_icon_tint(text):
-    out = []
-    i = 0
-    while True:
-        m = re.search(r"Icon\s*\(", text[i:])
-        if not m:
-            out.append(text[i:])
-            break
-        start = i + m.start()
-        open_p = i + m.end() - 1
-        depth = 0
-        end = None
-        for j in range(open_p, len(text)):
-            if text[j] == "(":
-                depth += 1
-            elif text[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    end = j + 1
-                    break
-        if not end:
-            out.append(text[i:])
-            break
-        call = text[start:end]
-        if "ic_launcher_art" in call:
-            if re.search(r"\btint\s*=", call):
-                call = re.sub(
-                    r"tint\s*=\s*[^,)\n]+",
-                    "tint = androidx.compose.ui.graphics.Color.Unspecified",
-                    call,
-                    count=1,
-                )
-            else:
-                open_idx = call.find("(")
-                inner = call[open_idx + 1 : -1].rstrip()
-                if inner.endswith(","):
-                    inner = inner[:-1].rstrip()
-                call = (
-                    call[: open_idx + 1]
-                    + inner
-                    + ",\n        tint = androidx.compose.ui.graphics.Color.Unspecified\n    )"
-                )
-        out.append(text[i:start])
-        out.append(call)
-        i = end
-    return "".join(out)
-
+# 6. 首页图标改 Image，彩色显示不发灰（括号安全解析）
 for base in ("app/apk/src/main/java", "app/core/src/main/java"):
     for fp in (root / base).rglob("*.kt"):
         s = fp.read_text(encoding="utf-8")
-        ns = fix_icon_tint(s)
+        ns = convert_icon_to_image(s)
         if ns != s:
             fp.write_text(ns, encoding="utf-8")
-            print("fixed icon tint: " + str(fp.relative_to(root)))
+            print("converted launcher Icon to Image: " + str(fp.relative_to(root)))
 
-# 7. HomeScreen.kt：去通知卡/支持区，换成 KSU 风格状态卡
+# 7. HomeScreen.kt：去通知卡/支持区，加 KSU 风格状态卡
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
 hs_path = root / hs
 if hs_path.exists():
@@ -323,43 +401,45 @@ private fun YuChuanStatusCard() {
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
 
-# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志
+# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志（绝不插重复分支）
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
 ms_path = root / ms
 if ms_path.exists():
     t = ms_path.read_text(encoding="utf-8")
     lines = t.splitlines(keepends=True)
     out = []
-    found_modules = False
-    has_su_true = False
     for line in lines:
-        if "Tab.MODULES ->" in line and "Screen(" not in line and "{" not in line:
+        stripped = line.strip()
+        if stripped.startswith("Tab.MODULES ->") and "Screen(" not in line and "{" not in line:
             ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.MODULES -> true\n")
-            found_modules = True
             continue
-        if "Tab.SUPERUSER ->" in line and "Screen(" not in line and "{" not in line:
+        if stripped.startswith("Tab.SUPERUSER ->") and "Screen(" not in line and "{" not in line:
             ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.SUPERUSER -> true\n")
-            has_su_true = True
             continue
-        if "Tab.LOG ->" in line and "Screen(" not in line and "{" not in line:
+        if stripped.startswith("Tab.LOG ->") and "Screen(" not in line and "{" not in line:
             ind = line[: len(line) - len(line.lstrip())]
             out.append(f"{ind}Tab.LOG -> false\n")
             continue
         out.append(line)
-    if found_modules and not has_su_true:
-        for idx, l in enumerate(out):
-            if "Tab.MODULES -> true" in l:
-                ind = l[: len(l) - len(l.lstrip())]
-                out.insert(idx, f"{ind}Tab.SUPERUSER -> true\n")
-                break
     t2 = "".join(out)
+
+    if "Tab.LOG ->" not in t2:
+        anchor = "                Tab.MODULES -> true\n"
+        if anchor in t2:
+            t2 = t2.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
+
+    if "Tab.SUPERUSER ->" not in t2:
+        anchor = "                Tab.MODULES -> true\n"
+        if anchor in t2:
+            t2 = t2.replace(anchor, "                Tab.SUPERUSER -> true\n" + anchor, 1)
+
     if t2 != t:
         ms_path.write_text(t2, encoding="utf-8")
         print("patched 4 tabs in " + ms)
 
-# 9. 设置页移除更新通道 / 检查更新 / DoH
+# 9. 设置页移除更新通道 / 检查更新 / DoH（只清空确认的 @Composable Unit 函数）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
@@ -368,9 +448,9 @@ if ss_path.exists():
         "UpdateChannel", "UpdateChannelSection", "UpdateChecker", "CheckUpdate",
         "UpdateItem", "Doh", "DoH", "DohToggle", "DohItem", "DnsOverHttps",
     ):
-        v, ok = clear_unit_composable_body(v, fn)
+        v, ok = clear_composable_body(v, fn)
         if ok:
-            print(f"cleared function {fn} in {ss}")
+            print(f"cleared composable {fn} in {ss}")
     for start_mark, end_mark in (
         ("        // Update Channel\n", "        // DoH Toggle\n"),
         ("        // Update Checker\n", "        // Download Path\n"),
@@ -600,13 +680,8 @@ for rel in manifest_candidates:
             print("registered WebUiActivity in " + rel)
             break
 
-# 模块列表注入 WebUI 按钮
-mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
-mod_path = root / mod_screen_rel
-if mod_path.exists():
-    ms_txt = mod_path.read_text(encoding="utf-8")
-    if "YuChuanWebUiButton" not in ms_txt:
-        helper = '''
+# 模块 WebUI 按钮：只在 ModuleCard/ModuleItem 函数内部的按钮行注入，绝不包 Column
+webui_helper = '''
 @androidx.compose.runtime.Composable
 private fun YuChuanWebUiButton(moduleObj: Any?) {
     if (moduleObj == null) return
@@ -660,77 +735,35 @@ private fun YuChuanWebUiButton(moduleObj: Any?) {
     }
 }
 '''
-        blacklist = {"Modifier", "modifier", "state", "uiState", "viewModel", "true", "false", "null"}
-        injected = False
-        matches = list(re.finditer(r"(?m)^([ \t]*)(ModuleCard|ModuleItem|ModuleCardItem|LocalModuleCard)\s*\(", ms_txt))
-        for call_m in matches:
-            line_start = call_m.start()
-            prev_line_start = ms_txt.rfind("\n", 0, line_start) + 1
-            prefix = ms_txt[max(0, prev_line_start - 30):line_start]
-            if "fun " in prefix:
-                continue
-            indent = call_m.group(1)
-            open_idx = ms_txt.find("(", call_m.start())
-            depth = 0
-            close_idx = None
-            for idx in range(open_idx, len(ms_txt)):
-                if ms_txt[idx] == "(":
-                    depth += 1
-                elif ms_txt[idx] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        close_idx = idx + 1
-                        break
-            if not close_idx:
-                continue
-            end_idx = close_idx
-            rest = ms_txt[end_idx:]
-            ws_m = re.match(r"\s*\{", rest)
-            if ws_m:
-                brace_start = end_idx + ws_m.end() - 1
-                bdepth = 0
-                bclose = None
-                for idx in range(brace_start, len(ms_txt)):
-                    if ms_txt[idx] == "{":
-                        bdepth += 1
-                    elif ms_txt[idx] == "}":
-                        bdepth -= 1
-                        if bdepth == 0:
-                            bclose = idx + 1
-                            break
-                if bclose:
-                    end_idx = bclose
-            call_text = ms_txt[line_start:end_idx]
-            args_text = ms_txt[open_idx + 1 : close_idx - 1]
-            var_name = None
-            nm = re.search(r"\b(?:module|localModule|item)\s*=\s*([A-Za-z_]\w*)", args_text)
-            if nm:
-                var_name = nm.group(1)
-            else:
-                fm = re.match(r"\s*([A-Za-z_]\w*)\s*(?:,|$|\n)", args_text)
-                if fm:
-                    var_name = fm.group(1)
-                elif re.match(r"\s*it\s*(?:,|$|\n)", args_text):
-                    prev = ms_txt[max(0, line_start - 500):line_start]
-                    lm = re.findall(r"\{[ \t]*([A-Za-z_]\w*)[ \t]*->", prev)
-                    if lm:
-                        var_name = lm[-1]
-            if not var_name or var_name in blacklist:
-                continue
-            wrapped = (
-                f"{indent}androidx.compose.foundation.layout.Column {{\n"
-                f"{indent}    YuChuanWebUiButton({var_name})\n"
-                f"{indent}    {call_text.lstrip()}\n"
-                f"{indent}}}"
-            )
-            ms_txt = ms_txt[:line_start] + wrapped + ms_txt[end_idx:]
-            injected = True
-            break
-        if injected:
-            ms_txt = ms_txt.rstrip() + "\n\n" + helper + "\n"
-            mod_path.write_text(ms_txt, encoding="utf-8")
-            print(f"patched WebUI button in {mod_screen_rel}")
-        else:
-            print(f"WARNING: skipped unsafe WebUI injection in {mod_screen_rel}")
+
+injected_mod = False
+for fp in (root / "app/apk/src/main/java").rglob("*.kt"):
+    txt = fp.read_text(encoding="utf-8")
+    if "YuChuanWebUiButton" in txt:
+        injected_mod = True
+        continue
+    fm = re.search(r"fun\s+(?:ModuleCard|ModuleItem|LocalModuleCard)\s*\(\s*([A-Za-z_]\w*)\s*:", txt)
+    if not fm:
+        continue
+    var_name = fm.group(1)
+    brace_idx = txt.find("{", fm.end())
+    if brace_idx == -1:
+        continue
+    # 在函数体内找卸载/操作按钮锚点
+    btn_m = re.search(r"(?m)^([ \t]*)(UninstallButton|ActionButton|ExecuteButton)\s*\(", txt[brace_idx:])
+    if not btn_m:
+        continue
+    abs_pos = brace_idx + btn_m.start()
+    ind = btn_m.group(1)
+    insert_text = f"{ind}YuChuanWebUiButton({var_name})\n"
+    txt = txt[:abs_pos] + insert_text + txt[abs_pos:]
+    txt = txt.rstrip() + "\n\n" + webui_helper + "\n"
+    fp.write_text(txt, encoding="utf-8")
+    injected_mod = True
+    print("injected WebUI button into " + str(fp.relative_to(root)))
+    break
+
+if not injected_mod:
+    print("WARNING: ModuleCard anchor not found, skipped WebUI button safely")
 
 print("All YuChuan Nex patches applied.")
