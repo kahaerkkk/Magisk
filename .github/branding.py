@@ -565,7 +565,7 @@ class NexMainActivity : Activity() {
                 setTextColor(textMain)
                 gravity = Gravity.CENTER
                 setPadding(dp(10), dp(6), dp(10), dp(6))
-                setOnClickListener { v -> action(v) }
+                setOnClickListener { v: View -> action(v) }
             }
             row.addView(btn)
         }
@@ -629,7 +629,7 @@ class NexMainActivity : Activity() {
             textSize = 22f
             setTextColor(textMain)
             setPadding(dp(12), dp(6), dp(4), dp(6))
-            setOnClickListener { showRebootMenu(it) }
+            setOnClickListener { v: View -> showRebootMenu(v) }
         }
         topRow.addView(powerBtn)
         parent.addView(topRow)
@@ -866,8 +866,8 @@ class NexMainActivity : Activity() {
         addTopTitle(
             parent, "超级用户",
             listOf(
-                "↓≡" to { anchor -> showSuSortMenu(anchor) },
-                "⋮" to { anchor -> showSuMoreMenu(anchor) }
+                "↓≡" to { anchor: View -> showSuSortMenu(anchor) },
+                "⋮" to { anchor: View -> showSuMoreMenu(anchor) }
             )
         )
         addSearchBar(parent)
@@ -1047,8 +1047,8 @@ class NexMainActivity : Activity() {
         addTopTitle(
             parent, "模块",
             listOf(
-                "⇩" to { _ -> pickModuleZip() },
-                "↓≡" to { anchor -> showModuleSortMenu(anchor) }
+                "⇩" to { _: View -> pickModuleZip() },
+                "↓≡" to { anchor: View -> showModuleSortMenu(anchor) }
             )
         )
         addSearchBar(parent)
@@ -1228,7 +1228,9 @@ class NexMainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        addClickRow(group1, "▤", "界面风格", "当前：Material 调试面板", "Material")
+        addClickRow(group1, "▤", "界面风格", "当前：Material 调试面板", "Material") {
+            Toast.makeText(this, "调试版固定 Material 风格", Toast.LENGTH_SHORT).show()
+        }
         addClickRow(group1, "◐", "主题设置", "自定义更多主题选项", "›") {
             Toast.makeText(this, "调试版强制深色主题", Toast.LENGTH_SHORT).show()
         }
@@ -1359,7 +1361,7 @@ class NexMainActivity : Activity() {
         title: String,
         sub: String,
         rightText: String,
-        onClick: () -> Unit
+        onClick: () -> Unit = {}
     ) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1408,7 +1410,7 @@ class NexMainActivity : Activity() {
         title: String,
         sub: String,
         value: String,
-        onClick: () -> Unit
+        onClick: () -> Unit = {}
     ) {
         addClickRow(parent, icon, title, sub, value, onClick)
     }
