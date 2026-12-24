@@ -131,7 +131,7 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
     if ns != s:
         fp.write_text(ns, encoding="utf-8")
 
-# 6. 全局去 Magisk 显示文本（跳过新建的 com/yuchuan/nex）
+# 6. 全局去 Magisk 显示文本
 def debrand_xml_text(text):
     def repl(m):
         inner = m.group(0)
@@ -185,7 +185,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 7. 只新增独立原生界面文件，不删 app/apk，不改它的 build.gradle.kts
+# 7. 写入独立原生界面
 nex_dir = root / "app/apk/src/main/java/com/yuchuan/nex"
 nex_dir.mkdir(parents=True, exist_ok=True)
 
@@ -403,7 +403,7 @@ class NexMainActivity : Activity() {
         }
 
         val scroll = ScrollView(this).apply {
-            isFillViewport = true
+            setFillViewport(true)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -709,12 +709,12 @@ class NexMainActivity : Activity() {
 
     private fun addSearchBar(parent: LinearLayout): EditText {
         val et = EditText(this).apply {
-            hint = "搜索"
+            setHint("搜索")
             setHintTextColor(textSub)
             setTextColor(textMain)
-            textSize = 14f
-            singleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT
+            setTextSize(14f)
+            setSingleLine(true)
+            setInputType(InputType.TYPE_CLASS_TEXT)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = rounded(cardBg2, 22)
             layoutParams = LinearLayout.LayoutParams(
@@ -1394,7 +1394,7 @@ class NexMainActivity : Activity() {
 '''
 (nex_dir / "NexMainActivity.kt").write_text(main_kt, encoding="utf-8")
 
-# 8. Manifest 只做安全替换：旧 LAUNCHER 改为 DEFAULT，追加 NexMainActivity 入口
+# 8. Manifest 安全替换与注册
 for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
     mp = root / rel
     if not mp.exists():
