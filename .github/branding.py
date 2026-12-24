@@ -40,28 +40,13 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-def find_matching(text, open_idx, open_ch="(", close_ch=")"):
+def find_matching_paren(text, open_idx):
     depth = 0
     in_str = False
     quote = ""
-    in_line_comment = False
-    in_block_comment = False
     i = open_idx
     while i < len(text):
         ch = text[i]
-        nxt = text[i + 1] if i + 1 < len(text) else ""
-        if in_line_comment:
-            if ch == "\n":
-                in_line_comment = False
-            i += 1
-            continue
-        if in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 2
-                continue
-            i += 1
-            continue
         if in_str:
             if ch == "\\":
                 i += 2
@@ -70,22 +55,14 @@ def find_matching(text, open_idx, open_ch="(", close_ch=")"):
                 in_str = False
             i += 1
             continue
-        if ch == "/" and nxt == "/":
-            in_line_comment = True
-            i += 2
-            continue
-        if ch == "/" and nxt == "*":
-            in_block_comment = True
-            i += 2
-            continue
         if ch in ('"', "'"):
             in_str = True
             quote = ch
             i += 1
             continue
-        if ch == open_ch:
+        if ch == "(":
             depth += 1
-        elif ch == close_ch:
+        elif ch == ")":
             depth -= 1
             if depth == 0:
                 return i
@@ -93,84 +70,7 @@ def find_matching(text, open_idx, open_ch="(", close_ch=")"):
     return -1
 
 
-def split_top_level_args(arg_text):
-    args = []
-    cur = []
-    depth = 0
-    in_str = False
-    quote = ""
-    i = 0
-    while i < len(arg_text):
-        ch = arg_text[i]
-        if in_str:
-            cur.append(ch)
-            if ch == "\\" and i + 1 < len(arg_text):
-                cur.append(arg_text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                in_str = False
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            in_str = True
-            quote = ch
-            cur.append(ch)
-            i += 1
-            continue
-        if ch in "([{":
-            depth += 1
-            cur.append(ch)
-        elif ch in ")]}":
-            depth -= 1
-            cur.append(ch)
-        elif ch == "," and depth == 0:
-            args.append("".join(cur).strip())
-            cur = []
-        else:
-            cur.append(ch)
-        i += 1
-    tail = "".join(cur).strip()
-    if tail:
-        args.append(tail)
-    return args
-
-
-def fix_icon_tint(text):
-    out = []
-    i = 0
-    while True:
-        m = re.search(r"\bIcon\s*\(", text[i:])
-        if not m:
-            out.append(text[i:])
-            break
-        start = i + m.start()
-        open_idx = i + m.end() - 1
-        close_idx = find_matching(text, open_idx, "(", ")")
-        if close_idx == -1:
-            out.append(text[i:])
-            break
-        call = text[start : close_idx + 1]
-        if "ic_launcher_art" in call:
-            inner = text[open_idx + 1 : close_idx]
-            args = split_top_level_args(inner)
-            if any(re.match(r"^tint\s*=", a) for a in args):
-                new_args = [
-                    "tint = androidx.compose.ui.graphics.Color.Unspecified"
-                    if re.match(r"^tint\s*=", a)
-                    else a
-                    for a in args
-                ]
-            else:
-                new_args = args + ["tint = androidx.compose.ui.graphics.Color.Unspecified"]
-            call = text[start : open_idx + 1] + "\n        " + ",\n        ".join(new_args) + "\n    " + text[close_idx:]
-        out.append(text[i:start])
-        out.append(call)
-        i = close_idx + 1
-    return "".join(out)
-
-
-# 1. 图标文件校验
+# 1. 图标文件必须存在且非空
 art_rel = "app/core/src/main/res/drawable/ic_launcher_art.png"
 art = root / art_rel
 if not art.exists() or art.stat().st_size == 0:
@@ -189,9 +89,9 @@ sub("app/core/src/main/AndroidManifest.xml",
     'android:label="Magisk"',
     'android:label="屿川 Nex"')
 
-regex_sub("app/core/src/main/res/values/colors.xml",
-          r'(<color\s+name="ic_launcher_background">)#[0-9A-Fa-f]{6}(</color>)',
-          r'\g<1>#0B1220\g<2>')
+sub("app/core/src/main/res/values/colors.xml",
+    '<color name="ic_launcher_background">#00AF9C</color>',
+    '<color name="ic_launcher_background">#0B1220</color>')
 
 config_kt = "app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt"
 regex_sub(config_kt,
@@ -201,37 +101,40 @@ regex_sub(config_kt,
           r"preference\(Key\.CHECK_MODULE_UPDATES,\s*true\)",
           "preference(Key.CHECK_MODULE_UPDATES, false)")
 
-theme_kt = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt"
-sub(theme_kt, "Color(0xFF00AF9C)", "Color(0xFF3D7BFF)")
-sub(theme_kt, "0xFF00AF9C", "0xFF3D7BFF")
-regex_sub(theme_kt,
-          r"val\s+isDarkTheme\s*=\s*mode\.isDark\([^)]*\)",
-          "val isDarkTheme = true")
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "Color(0xFF00AF9C)",
+    "Color(0xFF3D7BFF)")
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "0xFF00AF9C",
+    "0xFF3D7BFF")
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "val isDarkTheme = mode.isDark(isDark)",
+    "val isDarkTheme = true")
 
-# 4. 资源映射与自适应图标
-regex_sub("app/core/src/main/res/values/resources.xml",
-          r'(<drawable\s+name="ic_launcher">)@drawable/[^<]+(</drawable>)',
-          r'\g<1>@drawable/ic_launcher_art\g<2>')
+# 4. 资源映射与自适应图标三件套
+sub("app/core/src/main/res/values/resources.xml",
+    '<drawable name="ic_launcher">@drawable/ic_logo</drawable>',
+    '<drawable name="ic_launcher">@drawable/ic_launcher_art</drawable>')
 
-regex_sub("app/core/src/main/res/values/themes.xml",
-          r"@drawable/ic_(?:magisk|logo)(?:_padded)?(?:_outline)?\b",
-          "@drawable/ic_launcher_art")
+sub("app/core/src/main/res/values/themes.xml",
+    '@drawable/ic_magisk_padded',
+    '@drawable/ic_launcher_art')
 
-blank_xml = """<?xml version="1.0" encoding="utf-8"?>
+blank = '''<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="#00000000" />
 </shape>
-"""
-(root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank_xml, encoding="utf-8")
+'''
+(root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank, encoding="utf-8")
 
-adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+launcher = '''<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_art" />
     <foreground android:drawable="@drawable/ic_launcher_art" />
     <monochrome android:drawable="@drawable/ic_launcher_art" />
 </adaptive-icon>
-"""
+'''
 for rel in (
     "app/core/src/main/res/drawable-v26/ic_launcher.xml",
     "app/core/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
@@ -239,7 +142,7 @@ for rel in (
     p = root / rel
     if rel.startswith("app/core/src/main/res/drawable-v26") or p.parent.exists():
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(adaptive_xml, encoding="utf-8")
+        p.write_text(launcher, encoding="utf-8")
         print("patched " + rel)
 
 # 5. 替换旧图标引用
@@ -264,7 +167,32 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. 修复图标发灰：保留 Icon，安全追加 tint = Color.Unspecified
+# 6. 修复首页图标灰色方块：只对含 ic_launcher_art 的 Icon(...) 末尾追加 tint = Unspecified
+def fix_icon_tint(text):
+    out = []
+    i = 0
+    while True:
+        m = re.search(r"\bIcon\s*\(", text[i:])
+        if not m:
+            out.append(text[i:])
+            break
+        start = i + m.start()
+        open_idx = i + m.end() - 1
+        close_idx = find_matching_paren(text, open_idx)
+        if close_idx == -1:
+            out.append(text[i:])
+            break
+        call = text[start : close_idx + 1]
+        if "ic_launcher_art" in call and "tint" not in call:
+            inner = call[:-1].rstrip()
+            if inner.endswith(","):
+                inner = inner[:-1].rstrip()
+            call = inner + ",\n        tint = androidx.compose.ui.graphics.Color.Unspecified\n    )"
+        out.append(text[i:start])
+        out.append(call)
+        i = close_idx + 1
+    return "".join(out)
+
 for base in ("app/apk/src/main/java", "app/core/src/main/java"):
     for fp in (root / base).rglob("*.kt"):
         s = fp.read_text(encoding="utf-8")
@@ -273,185 +201,96 @@ for base in ("app/apk/src/main/java", "app/core/src/main/java"):
             fp.write_text(ns, encoding="utf-8")
             print("fixed icon tint: " + str(fp.relative_to(root)))
 
-# 7. HomeScreen.kt：去通知卡/支持区，加 KSU 风格状态卡
+# 7. HomeScreen.kt：移除支持区和通知卡
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
-hs_path = root / hs
-if hs_path.exists():
-    s = hs_path.read_text(encoding="utf-8")
-    s = re.sub(
-        r"[ \t]*if\s*\(\s*uiState\.isNoticeVisible\s*\)\s*\{[\s\S]*?NoticeCard\([^)]*\)[\s\S]*?\}\s*\n?",
-        "",
-        s,
-        count=1,
-    )
-    m = re.search(r"([ \t]*)second\s*=\s*\{", s)
-    if m:
-        start = m.start()
-        brace_start = s.find("{", m.start())
-        depth = 0
-        end = None
-        for idx in range(brace_start, len(s)):
-            if s[idx] == "{":
-                depth += 1
-            elif s[idx] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = idx + 1
-                    if end < len(s) and s[end] == ",":
-                        end += 1
-                    break
-        if end:
-            indent = m.group(1)
-            s = s[:start] + indent + "second = { YuChuanStatusCard() }," + s[end:]
+p = root / hs
+if p.exists():
+    s = p.read_text(encoding="utf-8")
+    if "            second = {" in s:
+        i = s.index("            second = {")
+        j = s.index("            },\n        )", i) + len("            },")
+        s = s[:i] + "            second = {}" + s[j:]
+        p.write_text(s, encoding="utf-8")
+        print("removed support section")
 
-    status_card = r'''
-@androidx.compose.runtime.Composable
-private fun YuChuanStatusCard() {
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { c ->
-            val dp = c.resources.displayMetrics.density
-            val rootView = android.widget.LinearLayout(c).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt())
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 16 * dp
-                    setColor(android.graphics.Color.parseColor("#181A1F"))
-                }
-                layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            }
+    s = p.read_text(encoding="utf-8")
+    notice = "                if (uiState.isNoticeVisible) {\n                    NoticeCard(onHide = viewModel::hideNotice)\n                }\n\n"
+    if notice in s:
+        s = s.replace(notice, "", 1)
+        p.write_text(s, encoding="utf-8")
+        print("removed notice card")
 
-            fun addRow(k: String, v: String, valueColor: Int = android.graphics.Color.parseColor("#E6E8EC")) {
-                val row = android.widget.LinearLayout(c).apply {
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
-                }
-                val tvKey = android.widget.TextView(c).apply {
-                    text = k
-                    textSize = 13f
-                    setTextColor(android.graphics.Color.parseColor("#9AA0A6"))
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 0.36f
-                    )
-                }
-                val tvVal = android.widget.TextView(c).apply {
-                    text = v
-                    textSize = 13f
-                    setTextColor(valueColor)
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 0.64f
-                    )
-                }
-                row.addView(tvKey)
-                row.addView(tvVal)
-                rootView.addView(row)
-            }
-
-            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (e: Throwable) { false }
-            val enforced = try {
-                java.io.File("/sys/fs/selinux/enforce").readText().trim() == "1"
-            } catch (e: Throwable) { false }
-            val seccomp = try {
-                val st = java.io.File("/proc/self/status").readText()
-                val mm = Regex("Seccomp:\\s*(\\d+)").find(st)
-                if (mm?.groupValues?.getOrNull(1) == "2") "已启用" else "未启用"
-            } catch (e: Throwable) { "未知" }
-
-            val title = android.widget.TextView(c).apply {
-                text = if (active) "工作中" else "未安装 / 未激活"
-                textSize = 18f
-                setTextColor(
-                    if (active) android.graphics.Color.parseColor("#4CAF50")
-                    else android.graphics.Color.parseColor("#F28B82")
-                )
-                setPadding(0, 0, 0, (8 * dp).toInt())
-            }
-            rootView.addView(title)
-            addRow("工作状态", if (active) "Root 环境已激活" else "Root 环境未激活",
-                if (active) android.graphics.Color.parseColor("#4CAF50")
-                else android.graphics.Color.parseColor("#F28B82"))
-            addRow("内核版本", System.getProperty("os.version") ?: "-")
-            addRow("设备型号", android.os.Build.MODEL ?: "-")
-            addRow("系统指纹", android.os.Build.FINGERPRINT ?: "-")
-            addRow("SELinux 状态", if (enforced) "强制执行" else "宽容模式")
-            addRow("Seccomp 状态", seccomp)
-            rootView
-        }
-    )
-}
-'''
-    if "private fun YuChuanStatusCard" not in s:
-        s = s.rstrip() + "\n\n" + status_card + "\n"
-    hs_path.write_text(s, encoding="utf-8")
-    print("patched " + hs)
-
-# 8. 底栏强制 4 栏：主页 / 超级用户 / 模块 / 设置，隐藏日志
+# 8. MainScreen.kt：强制显示 超级用户 / 模块，隐藏日志
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
-ms_path = root / ms
-if ms_path.exists():
-    t = ms_path.read_text(encoding="utf-8")
+pm = root / ms
+if pm.exists():
+    t = pm.read_text(encoding="utf-8")
     lines = t.splitlines(keepends=True)
     out = []
+    changed = False
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("Tab.MODULES ->") and "Screen(" not in line and "{" not in line:
-            ind = line[: len(line) - len(line.lstrip())]
+        ind = line[: len(line) - len(line.lstrip())]
+        if (
+            stripped.startswith("Tab.MODULES ->")
+            and "Screen(" not in line
+            and "{" not in line
+        ):
             out.append(f"{ind}Tab.MODULES -> true\n")
+            changed = True
             continue
-        if stripped.startswith("Tab.SUPERUSER ->") and "Screen(" not in line and "{" not in line:
-            ind = line[: len(line) - len(line.lstrip())]
+        if (
+            stripped.startswith("Tab.SUPERUSER ->")
+            and "Screen(" not in line
+            and "{" not in line
+        ):
             out.append(f"{ind}Tab.SUPERUSER -> true\n")
+            changed = True
             continue
-        if stripped.startswith("Tab.LOG ->") and "Screen(" not in line and "{" not in line:
-            ind = line[: len(line) - len(line.lstrip())]
+        if (
+            stripped.startswith("Tab.LOG ->")
+            and "Screen(" not in line
+            and "{" not in line
+        ):
             out.append(f"{ind}Tab.LOG -> false\n")
+            changed = True
             continue
         out.append(line)
     t2 = "".join(out)
+    anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
+    if "Tab.LOG -> false" not in t2 and anchor in t2:
+        t2 = t2.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
+        changed = True
+    if changed and t2 != t:
+        pm.write_text(t2, encoding="utf-8")
+        print("patched " + ms)
 
-    if "Tab.LOG ->" not in t2:
-        anchor = "                Tab.MODULES -> true\n"
-        if anchor in t2:
-            t2 = t2.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
-
-    if "Tab.SUPERUSER ->" not in t2:
-        anchor = "                Tab.MODULES -> true\n"
-        if anchor in t2:
-            t2 = t2.replace(anchor, "                Tab.SUPERUSER -> true\n" + anchor, 1)
-
-    if t2 != t:
-        ms_path.write_text(t2, encoding="utf-8")
-        print("patched 4 tabs in " + ms)
-
-# 9. 设置页移除更新通道 / 检查更新 / DoH（带括号平衡保护）
+# 9. 设置页移除更新通道 / DoH（带括号平衡保护）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
-ss_path = root / ss
-if ss_path.exists():
-    v = ss_path.read_text(encoding="utf-8")
+ps = root / ss
+if ps.exists():
+    v = ps.read_text(encoding="utf-8")
     orig_v = v
-    for start_mark, end_mark in (
-        ("        // Update Channel\n", "        // DoH Toggle\n"),
-        ("        // Update Checker\n", "        // Download Path\n"),
+    for start_re, end_re in (
+        (r"[ \t]*//\s*Update Channel\r?\n", r"[ \t]*//\s*DoH Toggle\r?\n"),
+        (r"[ \t]*//\s*Update Checker\r?\n", r"[ \t]*//\s*Download Path\r?\n"),
     ):
-        if start_mark in v and end_mark in v:
-            i = v.index(start_mark)
-            j = v.index(end_mark)
-            if i < j:
-                cand = v[:i] + v[j:]
-                if (
-                    cand.count("{") == orig_v.count("{")
-                    and cand.count("}") == orig_v.count("}")
-                    and cand.count("(") == orig_v.count("(")
-                    and cand.count(")") == orig_v.count(")")
-                ):
-                    v = cand
-    if v != ss_path.read_text(encoding="utf-8"):
-        ss_path.write_text(v, encoding="utf-8")
-        print("patched " + ss)
+        ms_start = re.search(start_re, v)
+        ms_end = re.search(end_re, v)
+        if ms_start and ms_end and ms_start.start() < ms_end.start():
+            cand = v[: ms_start.start()] + v[ms_end.start() :]
+            if (
+                cand.count("{") == orig_v.count("{")
+                and cand.count("}") == orig_v.count("}")
+                and cand.count("(") == orig_v.count("(")
+                and cand.count(")") == orig_v.count(")")
+            ):
+                v = cand
+    if v != orig_v:
+        ps.write_text(v, encoding="utf-8")
+        print("removed update settings")
 
-# 10. 全局彻底去 Magisk 显示文本
+# 10. 全局去 Magisk 显示文本
 def debrand_xml_text(text):
     def repl(m):
         inner = m.group(0)
@@ -522,7 +361,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 11. 模块 WebUI（仅存在 webroot/index.html 的模块显示）
+# 11. 内置 WebUI Activity（纯 Android Activity，不改 Compose，保证编译）
 webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
 webui_kt = r'''package com.topjohnwu.magisk.ui.webui
 
@@ -667,90 +506,5 @@ for rel in manifest_candidates:
             mp.write_text(m, encoding="utf-8")
             print("registered WebUiActivity in " + rel)
             break
-
-# 模块 WebUI 按钮：只在 ModuleCard/ModuleItem 函数体内安全注入，绝不包 Column
-webui_helper = '''
-@androidx.compose.runtime.Composable
-private fun YuChuanWebUiButton(moduleObj: Any?) {
-    if (moduleObj == null) return
-    val moduleId = try {
-        val methods = moduleObj.javaClass.methods
-        val direct = methods.firstOrNull { it.name == "getId" && it.parameterTypes.isEmpty() }
-            ?.invoke(moduleObj) as? String
-        direct ?: run {
-            val inner = methods.firstOrNull { it.name == "getModule" && it.parameterTypes.isEmpty() }
-                ?.invoke(moduleObj)
-            inner?.javaClass?.methods?.firstOrNull { it.name == "getId" && it.parameterTypes.isEmpty() }
-                ?.invoke(inner) as? String
-        }
-    } catch (e: Exception) {
-        null
-    } ?: return
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val hasWebUiState = androidx.compose.runtime.remember(moduleId) {
-        androidx.compose.runtime.mutableStateOf(false)
-    }
-    androidx.compose.runtime.LaunchedEffect(moduleId) {
-        val id = moduleId.replace(Regex("[^A-Za-z0-9._-]"), "")
-        if (id.isNotEmpty()) {
-            val ok = try {
-                val p = ProcessBuilder("su", "-c", "test -f /data/adb/modules/$id/webroot/index.html && echo YES")
-                    .redirectErrorStream(true).start()
-                val out = p.inputStream.bufferedReader().use { it.readText() }
-                p.waitFor()
-                out.trim() == "YES"
-            } catch (e: Exception) {
-                false
-            }
-            hasWebUiState.value = ok
-        }
-    }
-    if (hasWebUiState.value) {
-        androidx.compose.ui.viewinterop.AndroidView(
-            factory = { c ->
-                android.widget.Button(c).apply {
-                    text = "WebUI"
-                    setOnClickListener {
-                        val intent = android.content.Intent(
-                            ctx,
-                            com.topjohnwu.magisk.ui.webui.WebUiActivity::class.java
-                        ).putExtra("module_id", moduleId)
-                        ctx.startActivity(intent)
-                    }
-                }
-            }
-        )
-    }
-}
-'''
-
-injected_mod = False
-for fp in (root / "app/apk/src/main/java").rglob("*.kt"):
-    txt = fp.read_text(encoding="utf-8")
-    if "YuChuanWebUiButton" in txt:
-        injected_mod = True
-        continue
-    fm = re.search(r"fun\s+(?:ModuleCard|ModuleItem|LocalModuleCard)\s*\(\s*([A-Za-z_]\w*)\s*:", txt)
-    if not fm:
-        continue
-    var_name = fm.group(1)
-    brace_idx = txt.find("{", fm.end())
-    if brace_idx == -1:
-        continue
-    btn_m = re.search(r"(?m)^([ \t]*)(UninstallButton|ActionButton|ExecuteButton)\s*\(", txt[brace_idx:])
-    if not btn_m:
-        continue
-    abs_pos = brace_idx + btn_m.start()
-    ind = btn_m.group(1)
-    insert_text = f"{ind}YuChuanWebUiButton({var_name})\n"
-    txt = txt[:abs_pos] + insert_text + txt[abs_pos:]
-    txt = txt.rstrip() + "\n\n" + webui_helper + "\n"
-    fp.write_text(txt, encoding="utf-8")
-    injected_mod = True
-    print("injected WebUI button into " + str(fp.relative_to(root)))
-    break
-
-if not injected_mod:
-    print("WARNING: ModuleCard anchor not found, skipped WebUI button safely")
 
 print("All YuChuan Nex patches applied.")
