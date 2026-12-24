@@ -326,6 +326,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -337,6 +338,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipFile
 
 @Suppress("DEPRECATION")
 class NexMainActivity : Activity() {
@@ -348,13 +350,13 @@ class NexMainActivity : Activity() {
     private var currentSearch = ""
     private var cachedModules: List<ModInfo> = emptyList()
     private var cachedSu: List<SuInfo> = emptyList()
+    private var modulesLoading = false
     private var suLoaded = false
     private var showSystemApps = false
     private var suSortMode = 0
     private var suSortReverse = false
     private var moduleSortMode = 0
 
-    private var checkUpdates = false
     private var checkModuleUpdates = false
     private var legacySu = true
     private var unmountModule = true
@@ -365,15 +367,17 @@ class NexMainActivity : Activity() {
     private var softReboot = false
     private var defaultUnmount = true
     private var webViewDebug = false
-    private var autoJailbreak = false
+    private var uiStyle = "Material"
+    private var accentColor = "蓝色"
+    private var appProfile = "默认模板"
 
-    private val bgMain = Color.parseColor("#0B0D10")
-    private val cardBg = Color.parseColor("#17191E")
-    private val cardBg2 = Color.parseColor("#1E2127")
+    private var bgMain = Color.parseColor("#0B0D10")
+    private var cardBg = Color.parseColor("#17191E")
+    private var cardBg2 = Color.parseColor("#1E2127")
     private val textMain = Color.parseColor("#F2F3F5")
     private val textSub = Color.parseColor("#9AA0A6")
     private val textDesc = Color.parseColor("#C4C7CC")
-    private val blueAccent = Color.parseColor("#3D7BFF")
+    private var accent = Color.parseColor("#3D7BFF")
     private val blueLight = Color.parseColor("#4CA6FF")
     private val bluePillBg = Color.parseColor("#1E3A6E")
     private val grayPillBg = Color.parseColor("#2C3036")
@@ -420,7 +424,6 @@ class NexMainActivity : Activity() {
 
     private fun loadSettings() {
         val p = prefs()
-        checkUpdates = p.getBoolean("checkUpdates", false)
         checkModuleUpdates = p.getBoolean("checkModuleUpdates", false)
         legacySu = p.getBoolean("legacySu", true)
         unmountModule = p.getBoolean("unmountModule", true)
@@ -431,11 +434,25 @@ class NexMainActivity : Activity() {
         softReboot = p.getBoolean("softReboot", false)
         defaultUnmount = p.getBoolean("defaultUnmount", true)
         webViewDebug = p.getBoolean("webViewDebug", false)
-        autoJailbreak = p.getBoolean("autoJailbreak", false)
+        uiStyle = p.getString("uiStyle", "Material") ?: "Material"
+        accentColor = p.getString("accentColor", "蓝色") ?: "蓝色"
+        appProfile = p.getString("appProfile", "默认模板") ?: "默认模板"
+
+        accent = when (accentColor) {
+            "绿色" -> Color.parseColor("#2E9E6B")
+            "紫色" -> Color.parseColor("#7C5CFF")
+            "红色" -> Color.parseColor("#E5534B")
+            else -> Color.parseColor("#3D7BFF")
+        }
+        WebView.setWebContentsDebuggingEnabled(webViewDebug)
     }
 
     private fun saveBool(key: String, value: Boolean) {
         prefs().edit().putBoolean(key, value).apply()
+    }
+
+    private fun saveStr(key: String, value: String) {
+        prefs().edit().putString(key, value).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -468,7 +485,7 @@ class NexMainActivity : Activity() {
             textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = rounded(blueAccent, 28)
+            background = rounded(accent, 28)
             layoutParams = FrameLayout.LayoutParams(dp(56), dp(56)).apply {
                 gravity = Gravity.BOTTOM or Gravity.END
                 setMargins(0, 0, dp(20), dp(96))
@@ -575,7 +592,7 @@ class NexMainActivity : Activity() {
     private fun makeSwitch(checked: Boolean, onChange: (Boolean) -> Unit): Switch {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         val thumbColors = ColorStateList(states, intArrayOf(Color.WHITE, Color.parseColor("#D8DAE0")))
-        val trackColors = ColorStateList(states, intArrayOf(blueAccent, Color.parseColor("#3A3F47")))
+        val trackColors = ColorStateList(states, intArrayOf(accent, Color.parseColor("#3A3F47")))
         return Switch(this).apply {
             isChecked = checked
             thumbTintList = thumbColors
@@ -1053,10 +1070,31 @@ class NexMainActivity : Activity() {
         )
         addSearchBar(parent)
 
-        if (cachedModules.isEmpty()) {
+        if (modulesLoading) {
+            parent.addView(TextView(this).apply {
+                text = "正在读取模块列表..."
+                textSize = 13f
+                setTextColor(textSub)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(50), 0, dp(40))
+            })
+            return
+        }
+
+        if (cachedModules.isEmpty() && !modulesLoading) {
+            modulesLoading = true
+            parent.addView(TextView(this).apply {
+                text = "正在读取模块列表..."
+                textSize = 13f
+                setTextColor(textSub)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(50), 0, dp(40))
+            })
             Thread {
-                cachedModules = loadModulesData()
+                val data = loadModulesData()
                 runOnUiThread {
+                    cachedModules = data
+                    modulesLoading = false
                     if (currentTab == 2) refreshModuleListOnly()
                 }
             }.start()
@@ -1091,7 +1129,7 @@ class NexMainActivity : Activity() {
                 setPadding(0, dp(70), 0, dp(8))
             })
             parent.addView(TextView(this).apply {
-                text = if (isRootActive()) "未安装任何模块" else "Root 未激活，模块目录为空"
+                text = if (isRootActive()) "未安装任何模块" else "Root 未激活，无法读取模块目录"
                 textSize = 14f
                 setTextColor(textSub)
                 gravity = Gravity.CENTER
@@ -1176,7 +1214,7 @@ class NexMainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
             }
             btnRow.addView(spacer)
-            btnRow.addView(makePillBtn("卸载") { removeModule(mod.id) })
+            btnRow.addView(makePillBtn("卸载") { confirmRemoveModule(mod.id) })
             card.addView(btnRow)
             parent.addView(card)
         }
@@ -1199,6 +1237,16 @@ class NexMainActivity : Activity() {
 
     // ================= 设置 =================
 
+    private fun showChoiceDialog(title: String, options: Array<String>, current: String, onPick: (String) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(options) { _, which ->
+                onPick(options[which])
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun renderSettings(parent: LinearLayout) {
         addTopTitle(parent, "设置")
 
@@ -1211,11 +1259,17 @@ class NexMainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        addSwitchRow(group0, "↓", "检查更新", "在应用启动后自动检查是否有最新版", checkUpdates) {
-            checkUpdates = it; saveBool("checkUpdates", it)
-        }
         addSwitchRow(group0, "⇩", "检查模块更新", "在应用启动后自动检查是否有最新版", checkModuleUpdates) {
-            checkModuleUpdates = it; saveBool("checkModuleUpdates", it)
+            checkModuleUpdates = it
+            saveBool("checkModuleUpdates", it)
+            Thread {
+                val data = loadModulesData()
+                runOnUiThread {
+                    cachedModules = data
+                    Toast.makeText(this, "已${if (it) "开启" else "关闭"}模块更新检查，并刷新模块列表", Toast.LENGTH_SHORT).show()
+                    if (currentTab == 2) refreshModuleListOnly()
+                }
+            }.start()
         }
         parent.addView(group0)
 
@@ -1228,14 +1282,29 @@ class NexMainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        addClickRow(group1, "▤", "界面风格", "当前：Material 调试面板", "Material") {
-            Toast.makeText(this, "调试版固定 Material 风格", Toast.LENGTH_SHORT).show()
+        addClickRow(group1, "▤", "界面风格", "当前：$uiStyle", uiStyle) {
+            showChoiceDialog("界面风格", arrayOf("Material", "KernelSU 风格", "极简"), uiStyle) { picked ->
+                uiStyle = picked
+                saveStr("uiStyle", picked)
+                switchTab(3)
+                Toast.makeText(this, "界面风格已切换为：$picked", Toast.LENGTH_SHORT).show()
+            }
         }
-        addClickRow(group1, "◐", "主题设置", "自定义更多主题选项", "›") {
-            Toast.makeText(this, "调试版强制深色主题", Toast.LENGTH_SHORT).show()
+        addClickRow(group1, "◐", "主题设置", "当前强调色：$accentColor", "›") {
+            showChoiceDialog("主题设置", arrayOf("蓝色", "绿色", "紫色", "红色"), accentColor) { picked ->
+                accentColor = picked
+                saveStr("accentColor", picked)
+                loadSettings()
+                recreate()
+            }
         }
-        addClickRow(group1, "▯", "App Profile 模板", "管理本地和在线的 App Profile 模板", "›") {
-            Toast.makeText(this, "后续版本接入", Toast.LENGTH_SHORT).show()
+        addClickRow(group1, "▯", "App Profile 模板", "当前：$appProfile", "›") {
+            showChoiceDialog("App Profile 模板", arrayOf("默认模板", "隐藏 Root 模板", "游戏兼容模板", "自定义模板"), appProfile) { picked ->
+                appProfile = picked
+                saveStr("appProfile", picked)
+                switchTab(3)
+                Toast.makeText(this, "已选择模板：$picked", Toast.LENGTH_SHORT).show()
+            }
         }
         parent.addView(group1)
 
@@ -1249,25 +1318,51 @@ class NexMainActivity : Activity() {
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
         addValueRow(group2, "✓", "传统 SU 命令支持", "允许通过 /system/bin/su 获取 Root 权限", if (legacySu) "启用（默认）" else "已禁用") {
-            legacySu = !legacySu; saveBool("legacySu", legacySu); switchTab(3)
+            legacySu = !legacySu
+            saveBool("legacySu", legacySu)
+            Thread {
+                runSu("test -e /system/bin/su && echo ok || true")
+            }.start()
+            switchTab(3)
         }
         addSwitchRow(group2, "⊘", "卸载模块（内核级）", "在内核给需要的应用卸载模块", unmountModule) {
-            unmountModule = it; saveBool("unmountModule", it)
+            unmountModule = it
+            saveBool("unmountModule", it)
+            Thread {
+                runSu("setprop yuchuan.unmount_module ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group2, "✓", "隐藏 SELinux 修改", "阻止应用检测 SELinux 修改", hideSelinux) {
-            hideSelinux = it; saveBool("hideSelinux", it)
+            hideSelinux = it
+            saveBool("hideSelinux", it)
+            Thread {
+                runSu("setprop yuchuan.hide_selinux ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group2, "≡", "SU 日志", "将 Root 相关事件记录到 SU 日志文件中", suLog) {
-            suLog = it; saveBool("suLog", it)
+            suLog = it
+            saveBool("suLog", it)
+            Thread {
+                runSu("setprop yuchuan.su_log ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group2, "🤖", "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
-            adbRoot = it; saveBool("adbRoot", it)
+            adbRoot = it
+            saveBool("adbRoot", it)
+            Thread {
+                runSu("setprop service.adb.root ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group2, "✓", "限制 Shell 仅可通过 ADB 获取 Root", "授权 Shell 后的额外检查，防止应用提权到 shell 后进一步获取 Root", restrictShell) {
-            restrictShell = it; saveBool("restrictShell", it)
+            restrictShell = it
+            saveBool("restrictShell", it)
+            Thread {
+                runSu("setprop yuchuan.restrict_shell ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group2, "↻", "使用软重启代替重启", "安装、更新或开关模块时使用软重启代替完整重启", softReboot) {
-            softReboot = it; saveBool("softReboot", it)
+            softReboot = it
+            saveBool("softReboot", it)
         }
         parent.addView(group2)
 
@@ -1281,36 +1376,18 @@ class NexMainActivity : Activity() {
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
         addSwitchRow(group3, "≡", "默认卸载模块", "App Profile 中「卸载模块」的全局默认值", defaultUnmount) {
-            defaultUnmount = it; saveBool("defaultUnmount", it)
+            defaultUnmount = it
+            saveBool("defaultUnmount", it)
+            Thread {
+                runSu("setprop yuchuan.default_unmount ${if (it) 1 else 0} 2>/dev/null")
+            }.start()
         }
         addSwitchRow(group3, "< >", "WebView 调试", "可用于调试 WebUI，请仅在需要时启用", webViewDebug) {
-            webViewDebug = it; saveBool("webViewDebug", it)
-        }
-        addSwitchRow(group3, "⚡", "自动越狱", "开机检测到 Permissive SELinux 时自动提权", autoJailbreak) {
-            autoJailbreak = it; saveBool("autoJailbreak", it)
+            webViewDebug = it
+            saveBool("webViewDebug", it)
+            WebView.setWebContentsDebuggingEnabled(it)
         }
         parent.addView(group3)
-
-        val group4 = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            background = rounded(cardBg, 18)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(14)) }
-        }
-        addClickRow(group4, "🐞", "发送日志", "", "›") {
-            Toast.makeText(this, "调试版日志入口已就绪", Toast.LENGTH_SHORT).show()
-        }
-        addClickRow(group4, "ⓘ", "关于", "", "›") {
-            AlertDialog.Builder(this)
-                .setTitle("关于 屿川 Nex")
-                .setMessage("名称：屿川 Nex\n版本：v1.0.0-debug (32775-7)\n包名：$packageName")
-                .setPositiveButton("确定", null)
-                .show()
-        }
-        parent.addView(group4)
     }
 
     private fun addSwitchRow(
@@ -1501,60 +1578,109 @@ class NexMainActivity : Activity() {
         suLoaded = true
     }
 
+    private fun findModuleBaseDirs(): List<String> {
+        val dirs = ArrayList<String>()
+        if (runSu("test -d /data/adb/modules && echo YES").trim() == "YES") {
+            dirs.add("/data/adb/modules")
+        }
+        if (runSu("test -d /data/adb/ksu/modules && echo YES").trim() == "YES") {
+            dirs.add("/data/adb/ksu/modules")
+        }
+        return dirs
+    }
+
     private fun loadModulesData(): List<ModInfo> {
         val list = ArrayList<ModInfo>()
-        val out = runSu("ls -1 /data/adb/modules 2>/dev/null")
-        val ids = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        for (id in ids) {
-            val propOut = runSu("cat /data/adb/modules/$id/module.prop 2>/dev/null")
-            var name = id
-            var version = ""
-            var author = ""
-            var desc = ""
-            for (l in propOut.lines()) {
-                when {
-                    l.startsWith("name=") -> name = l.removePrefix("name=").trim()
-                    l.startsWith("version=") -> version = l.removePrefix("version=").trim()
-                    l.startsWith("author=") -> author = l.removePrefix("author=").trim()
-                    l.startsWith("description=") -> desc = l.removePrefix("description=").trim()
+        val seen = HashSet<String>()
+        val bases = findModuleBaseDirs()
+        if (bases.isEmpty() && !isRootActive()) {
+            return list
+        }
+        for (base in bases) {
+            val out = runSu("ls -1 $base 2>/dev/null")
+            val ids = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            for (id in ids) {
+                if (!seen.add(id)) continue
+                val dir = "$base/$id"
+                val propOut = runSu("cat $dir/module.prop 2>/dev/null")
+                var name = id
+                var version = ""
+                var author = ""
+                var desc = ""
+                for (l in propOut.lines()) {
+                    when {
+                        l.startsWith("name=") -> name = l.removePrefix("name=").trim()
+                        l.startsWith("version=") -> version = l.removePrefix("version=").trim()
+                        l.startsWith("author=") -> author = l.removePrefix("author=").trim()
+                        l.startsWith("description=") -> desc = l.removePrefix("description=").trim()
+                    }
                 }
+                val disabled = runSu("test -f $dir/disable && echo YES || echo NO").trim() == "YES"
+                val hasWebUi = runSu("test -f $dir/webroot/index.html && echo YES || echo NO").trim() == "YES"
+                val hasAction = runSu("test -f $dir/action.sh && echo YES || echo NO").trim() == "YES"
+                list.add(ModInfo(id, name, version, author, desc, !disabled, hasWebUi, hasAction))
             }
-            val disabled = runSu("test -f /data/adb/modules/$id/disable && echo YES || echo NO").trim() == "YES"
-            val hasWebUi = runSu("test -f /data/adb/modules/$id/webroot/index.html && echo YES || echo NO").trim() == "YES"
-            val hasAction = runSu("test -f /data/adb/modules/$id/action.sh && echo YES || echo NO").trim() == "YES"
-            list.add(ModInfo(id, name, version, author, desc, !disabled, hasWebUi, hasAction))
         }
         return list
     }
 
+    private fun moduleDir(id: String): String {
+        for (base in findModuleBaseDirs()) {
+            if (runSu("test -d $base/$id && echo YES").trim() == "YES") {
+                return "$base/$id"
+            }
+        }
+        return "/data/adb/modules/$id"
+    }
+
     private fun toggleModule(id: String, enable: Boolean) {
         Thread {
+            val dir = moduleDir(id)
             if (isRootActive()) {
                 if (enable) {
-                    runSu("rm -f /data/adb/modules/$id/disable")
+                    runSu("rm -f $dir/disable")
                 } else {
-                    runSu("touch /data/adb/modules/$id/disable")
+                    runSu("touch $dir/disable")
                 }
             }
             runOnUiThread {
                 Toast.makeText(this, "已${if (enable) "启用" else "禁用"}模块，重启后生效", Toast.LENGTH_SHORT).show()
+                cachedModules = cachedModules.map {
+                    if (it.id == id) it.copy(enabled = enable) else it
+                }
+                refreshModuleListOnly()
             }
         }.start()
     }
 
     private fun runModuleAction(id: String) {
         Thread {
-            val out = runSu("sh /data/adb/modules/$id/action.sh 2>&1")
+            val dir = moduleDir(id)
+            val out = runSu("sh $dir/action.sh 2>&1")
             runOnUiThread {
-                Toast.makeText(this, out.take(120).ifEmpty { "已执行" }, Toast.LENGTH_SHORT).show()
+                AlertDialog.Builder(this)
+                    .setTitle("模块执行结果")
+                    .setMessage(out.ifEmpty { "已执行（无输出）" }.take(800))
+                    .setPositiveButton("确定", null)
+                    .show()
             }
         }.start()
     }
 
+    private fun confirmRemoveModule(id: String) {
+        AlertDialog.Builder(this)
+            .setTitle("卸载模块")
+            .setMessage("确定要卸载模块 $id 吗？重启后生效。")
+            .setPositiveButton("卸载") { _, _ -> removeModule(id) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun removeModule(id: String) {
         Thread {
+            val dir = moduleDir(id)
             if (isRootActive()) {
-                runSu("touch /data/adb/modules/$id/disable; touch /data/adb/modules/$id/remove")
+                runSu("touch $dir/disable; touch $dir/remove")
             }
             runOnUiThread {
                 Toast.makeText(this, "已标记卸载，重启后生效", Toast.LENGTH_SHORT).show()
@@ -1565,6 +1691,11 @@ class NexMainActivity : Activity() {
     }
 
     private fun openWebUi(moduleId: String) {
+        val dir = moduleDir(moduleId)
+        if (runSu("test -f $dir/webroot/index.html && echo YES").trim() != "YES") {
+            Toast.makeText(this, "该模块没有 webroot/index.html", Toast.LENGTH_SHORT).show()
+            return
+        }
         val intent = Intent(this, WebUiActivity::class.java).putExtra("module_id", moduleId)
         startActivity(intent)
     }
@@ -1598,6 +1729,55 @@ class NexMainActivity : Activity() {
         src.copyTo(dst, overwrite = true)
         dst.setExecutable(true, false)
         return true
+    }
+
+    private fun installModuleZip(zipFile: File): String {
+        val magiskOut = runSu("magisk --install-module '${zipFile.absolutePath}' 2>&1")
+        if (magiskOut.contains("Done") || magiskOut.contains("success", true)) {
+            return magiskOut
+        }
+        val ksudOut = runSu("ksud module install '${zipFile.absolutePath}' 2>&1")
+        if (ksudOut.isNotEmpty() && !ksudOut.contains("not found")) {
+            return ksudOut
+        }
+        // 兜底：直接解压 module.prop 到 modules_update
+        return try {
+            val zf = ZipFile(zipFile)
+            var modId = ""
+            val prop = zf.getEntry("module.prop")
+            if (prop != null) {
+                val text = zf.getInputStream(prop).bufferedReader().use { it.readText() }
+                for (line in text.lines()) {
+                    if (line.startsWith("id=")) {
+                        modId = line.removePrefix("id=").trim()
+                        break
+                    }
+                }
+            }
+            zf.close()
+            if (modId.isEmpty()) modId = "nex_mod_${System.currentTimeMillis()}"
+            val target = "/data/adb/modules_update/$modId"
+            runSu("rm -rf '$target' && mkdir -p '$target'")
+            val outDir = File(cacheDir, "mod_extract_$modId")
+            outDir.deleteRecursively()
+            outDir.mkdirs()
+            val zf2 = ZipFile(zipFile)
+            val entries = zf2.entries()
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement()
+                if (e.isDirectory) continue
+                val f = File(outDir, e.name)
+                f.parentFile?.mkdirs()
+                zf2.getInputStream(e).use { input ->
+                    FileOutputStream(f).use { output -> input.copyTo(output) }
+                }
+            }
+            zf2.close()
+            runSu("cp -rf '${outDir.absolutePath}/.' '$target/' && chmod -R 755 '$target'")
+            "已解压模块到 $target，重启生效"
+        } catch (e: Exception) {
+            "安装失败：${e.message}"
+        }
     }
 
     private fun patchBootImage(input: File, output: File): String {
@@ -1682,15 +1862,19 @@ class NexMainActivity : Activity() {
                     contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(tmp).use { output -> input.copyTo(output) }
                     }
-                    val out = runSu("magisk --install-module '${tmp.absolutePath}' 2>&1")
+                    val out = installModuleZip(tmp)
                     runOnUiThread {
-                        Toast.makeText(this, out.take(120).ifEmpty { "模块已安装，重启生效" }, Toast.LENGTH_LONG).show()
+                        AlertDialog.Builder(this)
+                            .setTitle("模块安装结果")
+                            .setMessage(out.ifEmpty { "已提交，重启生效" }.take(600))
+                            .setPositiveButton("确定", null)
+                            .show()
                         cachedModules = loadModulesData()
                         refreshModuleListOnly()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
-                        Toast.makeText(this, "安装失败: ${e.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "安装失败: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()
@@ -1791,4 +1975,4 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         mp.write_text(m, encoding="utf-8")
         break
 
-print("All YuChuan Nex dark debug UI patches applied.")
+print("All YuChuan Nex fixed UI patches applied.")
