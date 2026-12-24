@@ -40,8 +40,9 @@ def regex_sub(path, pattern, repl, required=False):
     return True
 
 
-def clear_kotlin_fun_body(text, fun_name):
-    pattern = re.compile(rf"(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*(?::\s*[^{{]+)?\{{)")
+def clear_unit_composable_body(text, fun_name):
+    # 只匹配没有显式返回类型的函数（Composable 默认 Unit），避免清空 Boolean 等函数导致编译失败
+    pattern = re.compile(rf"(fun\s+{re.escape(fun_name)}\w*\s*\([^)]*\)\s*)\{{")
     m = pattern.search(text)
     if not m:
         return text, False
@@ -157,7 +158,7 @@ for fp in (root / "app/core/src/main/res").rglob("*.xml"):
         fp.write_text(ns, encoding="utf-8")
         print("patched xml icon ref: " + str(fp.relative_to(root)))
 
-# 6. 修复首页灰色方块：给包含 ic_launcher_art 的 Icon( 加 tint = Unspecified
+# 6. 修复首页图标灰色方块（合法设置 tint = Color.Unspecified）
 def fix_icon_tint(text):
     out = []
     i = 0
@@ -182,12 +183,15 @@ def fix_icon_tint(text):
             out.append(text[i:])
             break
         call = text[start:end]
-        if "ic_launcher_art" in call and "tint" not in call:
-            call = call.replace(
-                "Icon(",
-                "Icon(tint = androidx.compose.ui.graphics.Color.Unspecified, ",
-                1,
-            )
+        if "ic_launcher_art" in call:
+            if re.search(r"\btint\s*=", call):
+                call = re.sub(
+                    r"tint\s*=\s*[^,)]+",
+                    "tint = androidx.compose.ui.graphics.Color.Unspecified",
+                    call,
+                )
+            else:
+                call = call[:-1] + ",\n        tint = androidx.compose.ui.graphics.Color.Unspecified\n    )"
         out.append(text[i:start])
         out.append(call)
         i = end
@@ -232,8 +236,7 @@ if hs_path.exists():
             indent = m.group(1)
             s = s[:start] + indent + "second = { YuChuanStatusCard() }," + s[end:]
 
-    if "YuChuanStatusCard" not in s.split("private fun YuChuanStatusCard")[0]:
-        status_card = r'''
+    status_card = r'''
 @androidx.compose.runtime.Composable
 private fun YuChuanStatusCard() {
     androidx.compose.ui.viewinterop.AndroidView(
@@ -245,12 +248,6 @@ private fun YuChuanStatusCard() {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     cornerRadius = 16 * dp
                     setColor(android.graphics.Color.parseColor("#181A1F"))
-                }
-                layoutParams = android.view.ViewGroup.MarginLayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    setMargins((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
                 }
             }
 
@@ -280,13 +277,15 @@ private fun YuChuanStatusCard() {
                 rootView.addView(row)
             }
 
-            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (_: Exception) { false }
-            val enforced = try { android.os.SELinux.isSELinuxEnforced() } catch (_: Exception) { false }
+            val active = try { com.topjohnwu.magisk.core.Info.env.isActive } catch (_: Throwable) { false }
+            val enforced = try {
+                java.io.File("/sys/fs/selinux/enforce").readText().trim() == "1"
+            } catch (_: Throwable) { false }
             val seccomp = try {
                 val st = java.io.File("/proc/self/status").readText()
                 val mm = Regex("Seccomp:\\s*(\\d+)").find(st)
                 if (mm?.groupValues?.getOrNull(1) == "2") "已启用" else "未启用"
-            } catch (_: Exception) { "未知" }
+            } catch (_: Throwable) { "未知" }
 
             val title = android.widget.TextView(c).apply {
                 text = if (active) "工作中" else "未安装 / 未激活"
@@ -311,6 +310,7 @@ private fun YuChuanStatusCard() {
     )
 }
 '''
+    if "private fun YuChuanStatusCard" not in s:
         s = s.rstrip() + "\n\n" + status_card + "\n"
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
@@ -351,7 +351,7 @@ if ms_path.exists():
         ms_path.write_text(t2, encoding="utf-8")
         print("patched 4 tabs in " + ms)
 
-# 9. 设置页移除更新通道 / 检查更新 / DoH
+# 9. 设置页移除更新通道 / 检查更新 / DoH（只清空无返回值的 UI 函数）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
 ss_path = root / ss
 if ss_path.exists():
@@ -360,11 +360,9 @@ if ss_path.exists():
         "UpdateChannel", "UpdateChannelSection", "UpdateChecker", "CheckUpdate",
         "UpdateItem", "Doh", "DoH", "DohToggle", "DohItem", "DnsOverHttps",
     ):
-        v, ok = clear_kotlin_fun_body(v, fn)
+        v, ok = clear_unit_composable_body(v, fn)
         if ok:
             print(f"cleared function {fn} in {ss}")
-    v = re.sub(r"(?m)^[ \t]*(?:UpdateChannel\w*|Doh\w*|DnsOverHttps\w*)\s*\([^)]*\)\s*$", "", v)
-    # 兼容注释锚点移除
     for start_mark, end_mark in (
         ("        // Update Channel\n", "        // DoH Toggle\n"),
         ("        // Update Checker\n", "        // Download Path\n"),
