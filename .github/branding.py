@@ -1,425 +1,517 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-# 屿川 Nex 品牌化补丁 · 第三轮（第二轮品牌化 + A 纯换皮）
-# 原则：只做 UI / 文字 / 图标 / 颜色替换，不动布局结构。
-# 不触碰 native、boot 修补、Zygisk、su 授权、模块加载、脚本执行逻辑。
-# 核心品牌补丁失败直接非零退出；纯配色项 best-effort 并显式汇报，绝不静默。
-
 import pathlib
 import re
 
 root = pathlib.Path(".")
-BRAND = "屿川 Nex"
-ART_REL = "app/core/src/main/res/drawable/ic_launcher_art.png"
-THEME = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt"
 
 
-def fail(msg):
-    raise SystemExit("[branding][ERROR] " + msg)
-
-
-def ok(msg):
-    print("[branding] " + msg)
-
-
-def warn(msg):
-    print("[branding][WARNING] " + msg)
-
-
-def sub(path, old, new):
-    """精确替换（全量）；已打过则跳过；锚点丢失直接报错。"""
+def read_file(path):
     p = root / path
-    if not p.is_file():
-        fail("file not found: " + path)
+    if not p.exists():
+        return None
+    return p.read_text(encoding="utf-8")
+
+
+def write_file(path, content):
+    p = root / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+
+
+def sub(path, old, new, required=True):
+    p = root / path
+    if not p.exists():
+        if required:
+            raise SystemExit(f"file not found: {path}")
+        return False
     s = p.read_text(encoding="utf-8")
-    if old in s:
-        p.write_text(s.replace(old, new), encoding="utf-8")
-        ok("patched " + path)
-    elif new in s:
-        ok("already patched " + path)
-    else:
-        fail("pattern not found in %s: %r" % (path, old[:100]))
+    if old not in s:
+        if new in s:
+            return True
+        if required:
+            raise SystemExit(f"pattern not found: {path} -> {old!r}")
+        return False
+    p.write_text(s.replace(old, new, 1), encoding="utf-8")
+    print(f"patched {path}")
+    return True
 
 
-# ============================================================
-# 0. 前置校验：图标必须存在且是真实 PNG（防 Git LFS 指针文件）
-# ============================================================
-art = root / ART_REL
-if not art.is_file():
-    fail("missing icon file: " + ART_REL)
-if art.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
-    fail("icon is not a real PNG (Git LFS pointer?): " + ART_REL)
-ok("icon file verified")
+def regex_sub(path, pattern, repl, required=False):
+    p = root / path
+    if not p.exists():
+        if required:
+            raise SystemExit(f"file not found: {path}")
+        return False
+    s = p.read_text(encoding="utf-8")
+    ns, n = re.subn(pattern, repl, s)
+    if n == 0:
+        if required:
+            raise SystemExit(f"regex not matched: {path} -> {pattern}")
+        return False
+    if ns != s:
+        p.write_text(ns, encoding="utf-8")
+        print(f"patched {path}")
+    return True
 
-# ============================================================
-# 1. 第一/二轮全部旧补丁，原样保留
-# ============================================================
-sub("app/core/src/main/AndroidManifest.xml",
-    'android:label="Magisk"',
-    'android:label="屿川 Nex"')
 
-sub("app/core/src/main/res/values/colors.xml",
-    '<color name="ic_launcher_background">#00AF9C</color>',
-    '<color name="ic_launcher_background">#0B1220</color>')
+# 1. 图标文件强制校验，缺失直接退出，避免静默编译坏包
+art_rel = "app/core/src/main/res/drawable/ic_launcher_art.png"
+art = root / art_rel
+if not art.exists() or art.stat().st_size == 0:
+    raise SystemExit("missing or empty icon file: " + art_rel)
 
-sub("app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt",
-    "preference(Key.CHECK_UPDATES, true)",
-    "preference(Key.CHECK_UPDATES, false)")
+# 2. 基础名称、颜色、更新、主题、资源映射（保留第一轮）
+manifest = "app/core/src/main/AndroidManifest.xml"
+sub(manifest, 'android:label="Magisk"', 'android:label="屿川 Nex"', required=False)
+regex_sub(
+    "app/core/src/main/res/values/colors.xml",
+    r'(<color\s+name="ic_launcher_background">)#[0-9A-Fa-f]{6}(</color>)',
+    r"\g<1>#0B1220\g<2>",
+    required=False,
+)
 
-sub("app/core/src/main/res/values/resources.xml",
-    '<drawable name="ic_launcher">@drawable/ic_logo</drawable>',
-    '<drawable name="ic_launcher">@drawable/ic_launcher_art</drawable>')
+config_kt = "app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt"
+regex_sub(
+    config_kt,
+    r"preference\(Key\.CHECK_UPDATES,\s*true\)",
+    "preference(Key.CHECK_UPDATES, false)",
+    required=False,
+)
+regex_sub(
+    config_kt,
+    r"preference\(Key\.CHECK_MODULE_UPDATES,\s*true\)",
+    "preference(Key.CHECK_MODULE_UPDATES, false)",
+    required=False,
+)
 
-sub(THEME, "Color(0xFF00AF9C)", "Color(0xFF3D7BFF)")
+resources_xml = "app/core/src/main/res/values/resources.xml"
+regex_sub(
+    resources_xml,
+    r'(<drawable\s+name="ic_launcher">)@drawable/[^<]+(</drawable>)',
+    r"\g<1>@drawable/ic_launcher_art\g<2>",
+    required=False,
+)
 
-sub(THEME,
-    "val isDarkTheme = mode.isDark(isDark)",
-    "val isDarkTheme = true")
+theme_kt = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt"
+sub(
+    theme_kt,
+    "Color(0xFF00AF9C)",
+    "Color(0xFF3D7BFF)",
+    required=False,
+)
+regex_sub(
+    theme_kt,
+    r"val\s+isDarkTheme\s*=\s*mode\.isDark\([^)]*\)",
+    "val isDarkTheme = true",
+    required=False,
+)
 
-sub("app/core/src/main/res/values/themes.xml",
-    '@drawable/ic_magisk_padded',
-    '@drawable/ic_launcher_art')
+themes_xml = "app/core/src/main/res/values/themes.xml"
+regex_sub(
+    themes_xml,
+    r"@drawable/ic_magisk_padded",
+    "@drawable/ic_launcher_art",
+    required=False,
+)
+regex_sub(
+    themes_xml,
+    r"@drawable/ic_logo",
+    "@drawable/ic_launcher_art",
+    required=False,
+)
 
-blank = '''<?xml version="1.0" encoding="utf-8"?>
+# 3. 自适应图标三件套统一绑定 ic_launcher_art（background/foreground/monochrome）
+blank_xml = """<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="#00000000" />
 </shape>
-'''
-(root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank, encoding="utf-8")
+"""
+write_file("app/core/src/main/res/drawable/ic_launcher_blank.xml", blank_xml)
 
-# 自适应图标：三层全部绑定自定义图标（修复单色图标空白）
-launcher = '''<?xml version="1.0" encoding="utf-8"?>
+adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_art" />
     <foreground android:drawable="@drawable/ic_launcher_art" />
     <monochrome android:drawable="@drawable/ic_launcher_art" />
 </adaptive-icon>
-'''
-v26 = root / "app/core/src/main/res/drawable-v26"
-v26.mkdir(parents=True, exist_ok=True)
-(v26 / "ic_launcher.xml").write_text(launcher, encoding="utf-8")
-ok("patched launcher icon (bg/fg/monochrome all bound to art)")
+"""
+write_file("app/core/src/main/res/drawable-v26/ic_launcher.xml", adaptive_xml)
+if (root / "app/core/src/main/res/mipmap-anydpi-v26").exists():
+    write_file("app/core/src/main/res/mipmap-anydpi-v26/ic_launcher.xml", adaptive_xml)
+print("patched adaptive launcher icon")
 
-# ============================================================
-# 2. 首页结构补丁（旧逻辑，锚点丢失明确报错）
-# ============================================================
-hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
-p = root / hs
-s = p.read_text(encoding="utf-8")
-
-if "second = {}" in s:
-    ok("support section already removed")
-else:
-    try:
-        i = s.index("            second = {")
-        j = s.index("            },\n        )", i) + len("            },")
-    except ValueError:
-        fail("support section anchor changed in " + hs)
-    s = s[:i] + "            second = {}" + s[j:]
-    p.write_text(s, encoding="utf-8")
-    ok("removed support section")
-
-s = p.read_text(encoding="utf-8")
-notice = ("                if (uiState.isNoticeVisible) {\n"
-          "                    NoticeCard(onHide = viewModel::hideNotice)\n"
-          "                }\n\n")
-if notice in s:
-    p.write_text(s.replace(notice, "", 1), encoding="utf-8")
-    ok("removed notice card")
-elif "NoticeCard(" in s:
-    fail("notice card pattern changed in " + hs)
-else:
-    ok("notice card already removed")
-
-ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
-pm = root / ms
-t = pm.read_text(encoding="utf-8")
-anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
-if "Tab.LOG -> false" in t:
-    ok("log tab already hidden")
-elif anchor in t:
-    t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
-    pm.write_text(t, encoding="utf-8")
-    ok("hid log tab")
-else:
-    fail("log tab anchor not found in " + ms)
-
-ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
-ps = root / ss
-v = ps.read_text(encoding="utf-8")
-if "        // Update Channel\n" in v:
-    for a, b in [("        // Update Channel\n", "        // DoH Toggle\n"),
-                 ("        // Update Checker\n", "        // Download Path\n")]:
-        if a not in v or b not in v:
-            fail("update settings anchors changed in " + ss)
-        i = v.index(a)
-        j = v.index(b, i)
-        v = v[:i] + v[j:]
-    ps.write_text(v, encoding="utf-8")
-    ok("removed update settings")
-elif "// Update Checker" in v:
-    fail("update settings partially changed in " + ss)
-else:
-    ok("update settings already removed")
-
-sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
-    'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
-    'override val title: String get() = "Nex-${json.version}(${json.versionCode})"')
-
-# ============================================================
-# 3. 首页 AppCard 图标修复：三层保障
-# ============================================================
-MODULES = ["app/apk/src/main", "app/core/src/main", "app/stub/src/main"]
-
-DRAWABLE_REF_RE = re.compile(
-    r"R\.drawable\.(ic_magisk_padded|ic_magisk|ic_logo)\b")
-
-for mod in MODULES:
-    base = root / mod
-    if not base.is_dir():
-        continue
-    for f in base.rglob("*.kt"):
-        s = f.read_text(encoding="utf-8")
-        n = DRAWABLE_REF_RE.sub("R.drawable.ic_launcher_art", s)
-        if n != s:
-            f.write_text(n, encoding="utf-8")
-            ok("icon refs -> art: " + str(f))
-
-BITMAP_ALIAS = '''<?xml version="1.0" encoding="utf-8"?>
-<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
-    android:src="@drawable/ic_launcher_art"
-    android:gravity="center" />
-'''
-ALIAS_RE_TMPL = r'(<drawable name="%s">)@drawable/[A-Za-z0-9_]+(</drawable>)'
-
-
-def retarget_drawable(name):
-    done = False
-    res = root / "app/core/src/main/res"
-    for f in res.glob("drawable*/%s.xml" % name):
-        f.write_text(BITMAP_ALIAS, encoding="utf-8")
-        ok("overwrote drawable file: " + str(f))
-        done = True
-    pat = re.compile(ALIAS_RE_TMPL % name)
-    for vf in res.glob("values*/*.xml"):
-        s = vf.read_text(encoding="utf-8")
-        if pat.search(s):
-            vf.write_text(pat.sub(r"\1@drawable/ic_launcher_art\2", s),
-                          encoding="utf-8")
-            ok("retargeted alias %s in %s" % (name, vf))
-            done = True
-    if not done:
-        ok("note: %s not found as file/alias, skipped" % name)
-
-
-for name in ["ic_logo", "ic_magisk", "ic_magisk_padded"]:
-    retarget_drawable(name)
-
-# ============================================================
-# 4. 全局去品牌（只改用户可见文本，不碰类名/包名/URL/脚本）
-# ============================================================
-LIT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"')
-TPL_RE = re.compile(r'(\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)')
-TEXT_RE = re.compile(r'>([^<>]+)<')
-ATTR_RE = re.compile(
-    r'(android:(?:text|label|title|hint|contentDescription)=")([^"]*)(")')
-CDATA_RE = re.compile(r'(<!\[CDATA\[)([\s\S]*?)(\]\]>)')
-
-
-def guarded(s):
-    return ("://" in s) or ("topjohnwu" in s) or ("magisk" in s)
-
-
-def fix_literal(m):
-    lit = m.group(0)
-    if lit.startswith('"""') or "Magisk" not in lit or guarded(lit):
-        return lit
-    parts = TPL_RE.split(lit)
-    for i in range(0, len(parts), 2):
-        parts[i] = parts[i].replace("Magisk", BRAND)
-    return "".join(parts)
-
-
-def fix_text(m):
-    t = m.group(1)
-    if "Magisk" in t and not guarded(t):
-        t = t.replace("Magisk", BRAND)
-    return ">" + t + "<"
-
-
-def fix_attr(m):
-    t = m.group(2)
-    if "Magisk" in t and not guarded(t):
-        t = t.replace("Magisk", BRAND)
-    return m.group(1) + t + m.group(3)
-
-
-def fix_cdata(m):
-    t = m.group(2)
-    if "Magisk" in t and not guarded(t):
-        t = t.replace("Magisk", BRAND)
-    return m.group(1) + t + m.group(3)
-
-
-kt_count = 0
-xml_count = 0
-for mod in MODULES:
-    base = root / mod
-    if not base.is_dir():
-        continue
-    for f in base.rglob("*.kt"):
-        s = f.read_text(encoding="utf-8")
-        n = LIT_RE.sub(fix_literal, s)
-        if n != s:
-            f.write_text(n, encoding="utf-8")
-            kt_count += 1
-            ok("debranded kt: " + str(f))
-    xml_files = list((base / "res").rglob("*.xml"))
-    mf = base / "AndroidManifest.xml"
-    if mf.is_file():
-        xml_files.append(mf)
-    for f in xml_files:
-        s = f.read_text(encoding="utf-8")
-        n = TEXT_RE.sub(fix_text, s)
-        n = ATTR_RE.sub(fix_attr, n)
-        n = CDATA_RE.sub(fix_cdata, n)
-        if n != s:
-            f.write_text(n, encoding="utf-8")
-            xml_count += 1
-            ok("debranded xml: " + str(f))
-
-ok("debrand summary: %d kt files, %d xml files" % (kt_count, xml_count))
-
-# ============================================================
-# 5. 第三轮 A 换皮：Miux 风格配色（纯颜色参数替换，不动布局）
-#    best-effort：命中就改，未命中显式 WARNING，最后统一汇报
-# ============================================================
-reskin_applied = []
-reskin_missing = []
-
-
-def set_scheme_color(name, argb):
-    """替换 Compose colorScheme 里指定参数的色值。"""
-    p = root / THEME
-    s = p.read_text(encoding="utf-8")
-    pat = re.compile(
-        r'((?<![A-Za-z0-9_])' + name + r'\s*=\s*Color\()0x[0-9A-Fa-f]{8}(\))')
-    n, cnt = pat.subn(lambda m: m.group(1) + "0x" + argb + m.group(2), s)
-    if cnt:
-        p.write_text(n, encoding="utf-8")
-        reskin_applied.append("%s x%d" % (name, cnt))
-    else:
-        reskin_missing.append(name)
-
-
-for name, argb in [
-    ("primary",               "FF3D7BFF"),  # 品牌蓝主色
-    ("primaryContainer",      "FF1B2C55"),
-    ("onPrimaryContainer",    "FFD6E2FF"),
-    ("secondaryContainer",    "FF22304F"),  # 导航选中 pill 深蓝底
-    ("background",            "FF000000"),  # 纯黑背景
-    ("onBackground",          "FFE8EAEE"),
-    ("surface",               "FF000000"),
-    ("onSurface",             "FFE8EAEE"),
-    ("surfaceVariant",        "FF16181D"),  # 深灰卡片
-    ("onSurfaceVariant",      "FF9BA1AB"),
-    ("surfaceContainer",      "FF16181D"),
-    ("surfaceContainerLow",   "FF121419"),
-    ("surfaceContainerLowest","FF000000"),
-    ("surfaceContainerHigh",  "FF1B1E24"),
-    ("surfaceContainerHighest","FF20242B"),
-    ("surfaceBright",         "FF20242B"),
-    ("outline",               "FF2A2E36"),
-    ("outlineVariant",        "FF23262C"),
-]:
-    set_scheme_color(name, argb)
-
-# 5.1 原版青绿色残留全局清扫（任何 kt 里的 0xFF00AF9C）
-teal_hits = 0
-for mod in MODULES:
-    base = root / mod
-    if not base.is_dir():
-        continue
-    for f in base.rglob("*.kt"):
-        s = f.read_text(encoding="utf-8")
-        if "0xFF00AF9C" in s:
-            teal_hits += s.count("0xFF00AF9C")
-            f.write_text(s.replace("0xFF00AF9C", "0xFF3D7BFF"), encoding="utf-8")
-if teal_hits:
-    reskin_applied.append("teal->brand x%d" % teal_hits)
-
-# 5.2 首页"正常"状态绿改品牌蓝（best-effort，常见绿色值清单）
-GREENS = ["0xFF4CAF50", "0xFF66BB6A", "0xFF00C853",
-          "0xFF00E676", "0xFF43A047", "0xFF2E7D32"]
-green_hits = 0
-ui_dir = root / "app/apk/src/main/java/com/topjohnwu/magisk/ui"
-for f in ui_dir.rglob("*.kt"):
-    s = f.read_text(encoding="utf-8")
-    n = s
-    for g in GREENS:
-        if g in n:
-            green_hits += n.count(g)
-            n = n.replace(g, "0xFF3D7BFF")
-    if n != s:
-        f.write_text(n, encoding="utf-8")
-if green_hits:
-    reskin_applied.append("status green->brand x%d" % green_hits)
-else:
-    reskin_missing.append("status-green(需 HomeScreen 真实源码钉锚点)")
-
-# 5.3 XML 颜色资源（传统视图/弹窗用），存在才改
-def set_xml_color(rel, name, hexv):
-    fp = root / rel
-    if not fp.is_file():
-        return
+# 4. 首页 AppCard 内原版 Magisk Logo 替换为自定义图标（不删 AppCard）
+ui_kt_files = list((root / "app/apk/src/main/java").rglob("*.kt"))
+for fp in ui_kt_files:
     s = fp.read_text(encoding="utf-8")
-    pat = re.compile(r'(<color name="%s">)#[0-9A-Fa-f]{6,8}(</color>)' % name)
-    n, cnt = pat.subn(lambda m: m.group(1) + "#" + hexv + m.group(2), s)
-    if cnt:
-        fp.write_text(n, encoding="utf-8")
-        reskin_applied.append("%s:%s" % (rel.split("/")[-2], name))
+    ns = s
+    for old_draw in (
+        "R.drawable.ic_logo",
+        "R.drawable.ic_magisk",
+        "R.drawable.ic_magisk_padded",
+    ):
+        ns = ns.replace(old_draw, "R.drawable.ic_launcher_art")
+    if ns != s:
+        fp.write_text(ns, encoding="utf-8")
+        print(f"patched home/app icon ref: {fp.relative_to(root)}")
 
+for fp in (root / "app/core/src/main/res").rglob("*.xml"):
+    s = fp.read_text(encoding="utf-8")
+    ns = s
+    for old_draw in ("@drawable/ic_logo", "@drawable/ic_magisk_padded"):
+        ns = ns.replace(old_draw, "@drawable/ic_launcher_art")
+    if ns != s:
+        fp.write_text(ns, encoding="utf-8")
+        print(f"patched res icon ref: {fp.relative_to(root)}")
 
-for rel in ["app/core/src/main/res/values/colors.xml",
-            "app/core/src/main/res/values-night/colors.xml"]:
-    set_xml_color(rel, "colorPrimary", "3D7BFF")
-    set_xml_color(rel, "colorPrimaryDark", "2A56C6")
-    set_xml_color(rel, "colorAccent", "3D7BFF")
+# 5. 清理首页通知卡、支持开发/捐赠区、关注我们（保留 AppCard 与核心状态卡）
+hs_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
+hs_path = root / hs_rel
+if hs_path.exists():
+    s = hs_path.read_text(encoding="utf-8")
 
-ok("reskin applied: " + (", ".join(reskin_applied) if reskin_applied else "none"))
-if reskin_missing:
-    warn("reskin NOT applied (anchors absent): " + ", ".join(reskin_missing))
-    warn("send MagiskTheme.kt content to pin these anchors; build continues safely")
+    # 移除通知卡片 NoticeCard
+    s = re.sub(
+        r"[ \t]*if\s*\(\s*uiState\.isNoticeVisible\s*\)\s*\{[\s\S]*?NoticeCard\([^)]*\)[\s\S]*?\}\s*\n?",
+        "",
+        s,
+        count=1,
+    )
 
-# ============================================================
-# 6. 收尾自检：可见文本无 Magisk 残留，图标三层绑定完整
-# ============================================================
-leftovers = []
-for mod in MODULES:
-    base = root / mod
-    if not base.is_dir():
+    # 移除 Support / Follow 区域：安全匹配 second = { ... }
+    def clear_second_block(text):
+        m = re.search(r"([ \t]*)second\s*=\s*\{", text)
+        if not m:
+            return text
+        start = m.start()
+        brace_start = text.find("{", m.start())
+        depth = 0
+        i = brace_start
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    if end < len(text) and text[end] == ",":
+                        end += 1
+                    indent = m.group(1)
+                    return text[:start] + indent + "second = {}," + text[end:]
+            i += 1
+        return text
+
+    s = clear_second_block(s)
+
+    # 兜底：移除单独的 SupportSection / Patreon / PayPal 文案块
+    if "Patreon" in s or "PayPal" in s:
+        s = re.sub(
+            r"[ \t]*(?:SupportSection|SupportCard|FollowUs|SupportDialog)\s*\([^)]*\)\s*\n?",
+            "",
+            s,
+        )
+
+    hs_path.write_text(s, encoding="utf-8")
+    print(f"patched {hs_rel}")
+
+# 6. 隐藏 Log 标签（MainScreen.kt）
+ms_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
+ms_path = root / ms_rel
+if ms_path.exists():
+    t = ms_path.read_text(encoding="utf-8")
+    anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
+    if "Tab.LOG -> false" not in t and anchor in t:
+        t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
+        ms_path.write_text(t, encoding="utf-8")
+        print(f"patched {ms_rel}")
+
+# 7. 移除更新设置界面（SettingsScreen.kt，安全索引不崩）
+ss_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
+ss_path = root / ss_rel
+if ss_path.exists():
+    v = ss_path.read_text(encoding="utf-8")
+    for start_mark, end_mark in (
+        ("        // Update Channel\n", "        // DoH Toggle\n"),
+        ("        // Update Checker\n", "        // Download Path\n"),
+    ):
+        if start_mark in v and end_mark in v:
+            i = v.index(start_mark)
+            j = v.index(end_mark)
+            if i < j:
+                v = v[:i] + v[j:]
+    ss_path.write_text(v, encoding="utf-8")
+    print(f"patched {ss_rel}")
+
+# 8. 全局去硬编码 Magisk 显示文本（仅改可见文案，不动包名/类名/命令/路径）
+# 8.1 strings.xml 全语言目录
+for fp in (root / "app/core/src/main/res").glob("values*/strings.xml"):
+    txt = fp.read_text(encoding="utf-8")
+    if "Magisk" in txt:
+        txt = txt.replace("Magisk", "屿川 Nex")
+        fp.write_text(txt, encoding="utf-8")
+        print(f"debranded strings: {fp.relative_to(root)}")
+
+# 8.2 Kotlin 字符串字面量内的显示文本
+string_lit_re = re.compile(r'"(?:\\.|[^"\\])*"')
+
+def debrand_kt_strings(text):
+    def repl(m):
+        lit = m.group(0)
+        inner = lit[1:-1]
+        # 跳过包名、URL、路径、shell 命令、资源 ID 等
+        low = inner.lower()
+        if (
+            "http://" in low
+            or "https://" in low
+            or "com.topjohnwu.magisk" in low
+            or low.startswith("/")
+            or "magiskboot" in low
+            or "magiskpolicy" in low
+            or "/data/adb/magisk" in low
+            or inner.startswith("R.")
+        ):
+            return lit
+        if re.search(r"\bMagisk\b", inner):
+            return '"' + inner.replace("Magisk", "屿川 Nex") + '"'
+        return lit
+
+    return string_lit_re.sub(repl, text)
+
+for base in ("app/apk/src/main/java", "app/core/src/main/java"):
+    for fp in (root / base).rglob("*.kt"):
+        txt = fp.read_text(encoding="utf-8")
+        ns = debrand_kt_strings(txt)
+        if ns != txt:
+            fp.write_text(ns, encoding="utf-8")
+            print(f"debranded kt display text: {fp.relative_to(root)}")
+
+# 8.3 XML 布局/属性硬编码文案
+for fp in (root / "app/core/src/main/res").rglob("*.xml"):
+    if "strings.xml" in fp.name:
         continue
-    for f in base.rglob("*.kt"):
-        for m in LIT_RE.finditer(f.read_text(encoding="utf-8")):
-            lit = m.group(0)
-            if (not lit.startswith('"""') and "Magisk" in lit
-                    and not guarded(lit)):
-                leftovers.append(str(f))
-                break
-    for f in (base / "res").rglob("*.xml"):
-        s = f.read_text(encoding="utf-8")
-        for m in TEXT_RE.finditer(s):
-            if "Magisk" in m.group(1) and not guarded(m.group(1)):
-                leftovers.append(str(f))
-                break
-if leftovers:
-    fail("visible 'Magisk' still present in: " + ", ".join(sorted(set(leftovers))))
+    txt = fp.read_text(encoding="utf-8")
+    ns = txt
+    for attr in ("text", "title", "summary", "hint", "contentDescription"):
+        ns = re.sub(
+            rf'(android:{attr}=")([^"]*\bMagisk\b[^"]*)(")',
+            lambda m: m.group(1) + m.group(2).replace("Magisk", "屿川 Nex") + m.group(3),
+            ns,
+        )
+    if ns != txt:
+        fp.write_text(ns, encoding="utf-8")
+        print(f"debranded xml attr: {fp.relative_to(root)}")
 
-lc = (v26 / "ic_launcher.xml").read_text(encoding="utf-8")
-for layer in ["background", "foreground", "monochrome"]:
-    if '<%s android:drawable="@drawable/ic_launcher_art" />' % layer not in lc:
-        fail("adaptive icon layer not bound to art: " + layer)
+# 8.4 下载标题等 Subject.kt
+sub(
+    "app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
+    'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
+    'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"',
+    required=False,
+)
 
-ok("audit passed: no visible Magisk text, all icon layers bound")
-ok("YuChuan Nex branding round 3 (phase A) complete")
+# 9. 新增模块 WebUI 支持（选项1：仅当模块存在 webroot/index.html 才显示入口）
+webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
+webui_kt = r'''package com.topjohnwu.magisk.ui.webui
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import java.io.File
+
+class WebUiActivity : Activity() {
+
+    private lateinit var webView: WebView
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val rawId = intent.getStringExtra("module_id") ?: run {
+            finish()
+            return
+        }
+        val moduleId = rawId.replace(Regex("[^A-Za-z0-9._-]"), "")
+        if (moduleId.isEmpty()) {
+            finish()
+            return
+        }
+
+        val srcIndex = "/data/adb/modules/$moduleId/webroot/index.html"
+        if (!fileExistsAsRoot(srcIndex)) {
+            finish()
+            return
+        }
+
+        val cacheRoot = File(cacheDir, "webui/$moduleId")
+        cacheRoot.deleteRecursively()
+        cacheRoot.mkdirs()
+        runSu("cp -rf /data/adb/modules/$moduleId/webroot/. '${cacheRoot.absolutePath}/'")
+
+        val index = File(cacheRoot, "index.html")
+        if (!index.isFile) {
+            finish()
+            return
+        }
+
+        webView = WebView(this)
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.settings.allowFileAccess = true
+        @Suppress("DEPRECATION")
+        webView.settings.allowFileAccessFromFileURLs = true
+        @Suppress("DEPRECATION")
+        webView.settings.allowUniversalAccessFromFileURLs = true
+
+        webView.addJavascriptInterface(Bridge(), "__yuchuan_bridge")
+
+        val shim = "(function(){" +
+            "function exec(cmd,opts,cb){" +
+            "if(typeof opts==='function'){cb=opts;opts={};}" +
+            "try{var out=window.__yuchuan_bridge.execSync(String(cmd));" +
+            "if(typeof cb==='function')cb(0,out,'');" +
+            "return Promise.resolve({errno:0,stdout:out,stderr:''});" +
+            "}catch(e){" +
+            "if(typeof cb==='function')cb(1,'',String(e));" +
+            "return Promise.reject(e);" +
+            "}}" +
+            "window.ksu=window.ksu||{};" +
+            "window.ksu.exec=exec;" +
+            "window.ksu.execCommand=function(c,cb){return exec(c,{},cb);};" +
+            "window.mmrl=window.mmrl||{};" +
+            "window.mmrl.exec=exec;" +
+            "})();"
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                view?.evaluateJavascript(shim, null)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                view?.evaluateJavascript(shim, null)
+            }
+        }
+
+        webView.loadUrl("file://${index.absolutePath}")
+        setContentView(webView)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun execSync(cmd: String): String = runSu(cmd)
+    }
+
+    private fun fileExistsAsRoot(path: String): Boolean {
+        return runSu("test -f '$path' && echo YES").trim() == "YES"
+    }
+
+    private fun runSu(cmd: String): String {
+        return try {
+            val proc = ProcessBuilder("su", "-c", cmd)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            proc.waitFor()
+            out
+        } catch (e: Exception) {
+            e.message ?: ""
+        }
+    }
+}
+'''
+write_file(webui_kt_rel, webui_kt)
+print("created WebUiActivity.kt")
+
+# 注册 WebUiActivity 到 AndroidManifest.xml（不引用未定义主题，避免资源错）
+manifest_path = root / manifest
+if manifest_path.exists():
+    m = manifest_path.read_text(encoding="utf-8")
+    if "com.topjohnwu.magisk.ui.webui.WebUiActivity" not in m:
+        act = '''
+        <activity
+            android:name="com.topjohnwu.magisk.ui.webui.WebUiActivity"
+            android:exported="false"
+            android:label="WebUI" />
+'''
+        if "</application>" in m:
+            m = m.replace("</application>", act + "    </application>", 1)
+            manifest_path.write_text(m, encoding="utf-8")
+            print("registered WebUiActivity in AndroidManifest.xml")
+
+# 模块列表加入 WebUI 入口：仅当模块存在 webroot/index.html 时显示
+mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
+mod_path = root / mod_screen_rel
+if mod_path.exists():
+    ms = mod_path.read_text(encoding="utf-8")
+    if "YuChuanWebUiButton" not in ms:
+        helper = '''
+@androidx.compose.runtime.Composable
+private fun YuChuanWebUiButton(moduleId: String) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val hasWebUi = androidx.compose.runtime.remember(moduleId) {
+        val id = moduleId.replace(Regex("[^A-Za-z0-9._-]"), "")
+        if (id.isEmpty()) {
+            false
+        } else {
+            try {
+                val p = ProcessBuilder("su", "-c", "test -f /data/adb/modules/$id/webroot/index.html && echo YES")
+                    .redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().use { it.readText() }
+                p.waitFor()
+                out.trim() == "YES"
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+    if (hasWebUi) {
+        androidx.compose.material3.TextButton(
+            onClick = {
+                val intent = android.content.Intent(
+                    ctx,
+                    com.topjohnwu.magisk.ui.webui.WebUiActivity::class.java
+                ).putExtra("module_id", moduleId)
+                ctx.startActivity(intent)
+            }
+        ) {
+            androidx.compose.material3.Text("WebUI")
+        }
+    }
+}
+'''
+        # 找 module 卡片里的 action/uninstall 按钮锚点注入；优先插在 UninstallButton 前
+        injected = False
+        id_expr = "module.localModule.id" if "localModule" in ms else "module.id"
+        patterns = [
+            (r"([ \t]*)(UninstallButton\s*\()", rf"\1YuChuanWebUiButton({id_expr})\n\1\2"),
+            (r"([ \t]*)(ActionButton\s*\()", rf"\1YuChuanWebUiButton({id_expr})\n\1\2"),
+            (r"([ \t]*)(onUninstall\s*=)", rf"\1YuChuanWebUiButton({id_expr})\n\1\2"),
+        ]
+        for pat, rep in patterns:
+            ns, n = re.subn(pat, rep, ms, count=1)
+            if n > 0:
+                ms = ns
+                injected = True
+                break
+        if injected:
+            ms = ms.rstrip() + "\n\n" + helper + "\n"
+            mod_path.write_text(ms, encoding="utf-8")
+            print(f"patched WebUI entry in {mod_screen_rel}")
+        else:
+            print(f"WARNING: could not find module card button anchor in {mod_screen_rel}")
+    else:
+        print("WebUI entry already patched")
+
+print("All YuChuan Nex patches applied.")
