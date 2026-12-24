@@ -185,7 +185,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 7. 写入完整调试版原生面板
+# 7. 写入深色模板原生界面
 nex_dir = root / "app/apk/src/main/java/com/yuchuan/nex"
 nex_dir.mkdir(parents=True, exist_ok=True)
 
@@ -315,8 +315,7 @@ main_kt = r'''package com.yuchuan.nex
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -351,11 +350,10 @@ class NexMainActivity : Activity() {
     private var cachedSu: List<SuInfo> = emptyList()
     private var suLoaded = false
     private var showSystemApps = false
-    private var suSortMode = 0 // 0 应用名, 1 包名, 2 安装时间, 3 更新时间
+    private var suSortMode = 0
     private var suSortReverse = false
-    private var moduleSortMode = 0 // 0 可执行优先, 1 已启用优先
+    private var moduleSortMode = 0
 
-    // 设置状态（调试版持久化到 SharedPreferences）
     private var checkUpdates = false
     private var checkModuleUpdates = false
     private var legacySu = true
@@ -368,25 +366,22 @@ class NexMainActivity : Activity() {
     private var defaultUnmount = true
     private var webViewDebug = false
     private var autoJailbreak = false
-    private var darkMode = true
 
-    private val bgMain = Color.parseColor("#0E1013")
-    private val cardBg = Color.parseColor("#181A1F")
-    private val cardBg2 = Color.parseColor("#1E2024")
+    private val bgMain = Color.parseColor("#0B0D10")
+    private val cardBg = Color.parseColor("#17191E")
+    private val cardBg2 = Color.parseColor("#1E2127")
     private val textMain = Color.parseColor("#F2F3F5")
     private val textSub = Color.parseColor("#9AA0A6")
     private val textDesc = Color.parseColor("#C4C7CC")
     private val blueAccent = Color.parseColor("#3D7BFF")
     private val blueLight = Color.parseColor("#4CA6FF")
-    private val bluePill = Color.parseColor("#263A66")
-    private val purplePill = Color.parseColor("#3A2F52")
-    private val purpleText = Color.parseColor("#CDB8FF")
+    private val bluePillBg = Color.parseColor("#1E3A6E")
+    private val grayPillBg = Color.parseColor("#2C3036")
     private val greenAccent = Color.parseColor("#4CAF50")
-    private val greenBg = Color.parseColor("#153826")
+    private val greenBg = Color.parseColor("#143524")
     private val redAccent = Color.parseColor("#F28B82")
     private val redBg = Color.parseColor("#3B1B1E")
-    private val grayBadge = Color.parseColor("#2C3036")
-    private val dividerColor = Color.parseColor("#2A2E35")
+    private val dividerColor = Color.parseColor("#262A31")
 
     data class ModInfo(
         val id: String,
@@ -437,7 +432,6 @@ class NexMainActivity : Activity() {
         defaultUnmount = p.getBoolean("defaultUnmount", true)
         webViewDebug = p.getBoolean("webViewDebug", false)
         autoJailbreak = p.getBoolean("autoJailbreak", false)
-        darkMode = p.getBoolean("darkMode", true)
     }
 
     private fun saveBool(key: String, value: Boolean) {
@@ -470,17 +464,12 @@ class NexMainActivity : Activity() {
         rootFrame.addView(scroll)
 
         fab = TextView(this).apply {
-            text = "+ 安装"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
+            text = "+"
+            textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(12), dp(18), dp(12))
-            background = rounded(blueAccent, 24)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
+            background = rounded(blueAccent, 28)
+            layoutParams = FrameLayout.LayoutParams(dp(56), dp(56)).apply {
                 gravity = Gravity.BOTTOM or Gravity.END
                 setMargins(0, 0, dp(20), dp(96))
             }
@@ -493,7 +482,7 @@ class NexMainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = rounded(Color.parseColor("#1C1F24"), 30, Color.parseColor("#343840"), 1)
+            background = rounded(Color.parseColor("#1B1E24"), 30, Color.parseColor("#32363F"), 1)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(64)
@@ -520,7 +509,7 @@ class NexMainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                background = if (selected) rounded(Color.parseColor("#263447"), 22) else null
+                background = if (selected) rounded(Color.parseColor("#253C6E"), 22) else null
                 setOnClickListener { switchTab(i) }
             }
             val tvIcon = TextView(this).apply {
@@ -555,11 +544,7 @@ class NexMainActivity : Activity() {
         }
     }
 
-    private fun addTopTitle(
-        parent: LinearLayout,
-        title: String,
-        rightButtons: List<Pair<String, () -> Unit>> = emptyList()
-    ) {
+    private fun addTopTitle(parent: LinearLayout, title: String, rightButtons: List<Pair<String, (View) -> Unit>> = emptyList()) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -580,11 +565,23 @@ class NexMainActivity : Activity() {
                 setTextColor(textMain)
                 gravity = Gravity.CENTER
                 setPadding(dp(10), dp(6), dp(10), dp(6))
-                setOnClickListener { action() }
+                setOnClickListener { v -> action(v) }
             }
             row.addView(btn)
         }
         parent.addView(row)
+    }
+
+    private fun makeSwitch(checked: Boolean, onChange: (Boolean) -> Unit): Switch {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        val thumbColors = ColorStateList(states, intArrayOf(Color.WHITE, Color.parseColor("#D8DAE0")))
+        val trackColors = ColorStateList(states, intArrayOf(blueAccent, Color.parseColor("#3A3F47")))
+        return Switch(this).apply {
+            isChecked = checked
+            thumbTintList = thumbColors
+            trackTintList = trackColors
+            setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
+        }
     }
 
     private fun showRebootMenu(anchor: View) {
@@ -605,26 +602,15 @@ class NexMainActivity : Activity() {
             val cmd = items[item.itemId].second
             if (!isRootActive()) {
                 Toast.makeText(this, "当前 Root 未激活，无法执行：${items[item.itemId].first}", Toast.LENGTH_SHORT).show()
-                true
             } else {
-                Thread {
-                    runSu(cmd)
-                }.start()
-                true
+                Thread { runSu(cmd) }.start()
             }
+            true
         }
         popup.show()
     }
 
     private fun renderHome(parent: LinearLayout) {
-        val powerBtn = TextView(this).apply {
-            text = "⏻"
-            textSize = 20f
-            setTextColor(textMain)
-            setPadding(dp(10), dp(4), dp(4), dp(4))
-        }
-        powerBtn.setOnClickListener { showRebootMenu(powerBtn) }
-
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -638,22 +624,26 @@ class NexMainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         topRow.addView(tvTitle)
+        val powerBtn = TextView(this).apply {
+            text = "⏻"
+            textSize = 22f
+            setTextColor(textMain)
+            setPadding(dp(12), dp(6), dp(4), dp(6))
+            setOnClickListener { showRebootMenu(it) }
+        }
         topRow.addView(powerBtn)
         parent.addView(topRow)
 
         val active = isRootActive()
         val verLabel = "v1.0.0-debug (32775-7)"
 
-        // 顶部状态卡
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(18), dp(16), dp(18))
             background = rounded(if (active) greenBg else redBg, 18)
             setOnClickListener {
-                if (!active) {
-                    showBootPatchDialog()
-                }
+                if (!active) showBootPatchDialog()
             }
         }
         val leftCol = LinearLayout(this).apply {
@@ -661,13 +651,13 @@ class NexMainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         leftCol.addView(TextView(this).apply {
-            text = if (active) "工作中" else "未激活 / 未安装"
+            text = if (active) "工作中" else "未激活"
             textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(if (active) greenAccent else redAccent)
         })
         leftCol.addView(TextView(this).apply {
-            text = if (active) "版本：$verLabel" else "点击修补 Boot 镜像安装 Root"
+            text = "版本：$verLabel"
             textSize = 13f
             setTextColor(if (active) Color.parseColor("#B8D8C0") else Color.parseColor("#F4B8B5"))
             setPadding(0, dp(6), 0, 0)
@@ -681,7 +671,6 @@ class NexMainActivity : Activity() {
         })
         parent.addView(statusCard)
 
-        // 管理器/内核/设备/指纹 卡片
         val infoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -697,7 +686,6 @@ class NexMainActivity : Activity() {
         addInfoRow(infoCard, "◎", "系统指纹", Build.FINGERPRINT ?: "-")
         parent.addView(infoCard)
 
-        // SELinux / Seccomp 卡片
         val secCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -725,51 +713,10 @@ class NexMainActivity : Activity() {
         } catch (e: Exception) {
             "未知"
         }
-        addInfoRow(secCard, "🛡", "SELinux 状态", if (selinux) "强制执行" else "宽容模式")
+        addInfoRow(secCard, "✓", "SELinux 状态", if (selinux) "强制执行" else "宽容模式")
         addInfoRow(secCard, "≡", "Seccomp 状态", seccomp)
         parent.addView(secCard)
 
-        // 品牌卡
-        val brandCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = rounded(cardBg2, 18)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(12), 0, 0) }
-        }
-        val iv = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                setMargins(0, 0, dp(12), 0)
-            }
-            try {
-                setImageDrawable(packageManager.getApplicationIcon(packageName))
-            } catch (e: Exception) {
-            }
-        }
-        brandCard.addView(iv)
-        val brandCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        brandCol.addView(TextView(this).apply {
-            text = "屿川 Nex"
-            textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textMain)
-        })
-        brandCol.addView(TextView(this).apply {
-            text = "包名：$packageName"
-            textSize = 12f
-            setTextColor(textSub)
-            setPadding(0, dp(2), 0, 0)
-        })
-        brandCard.addView(brandCol)
-        parent.addView(brandCard)
-
-        // Boot 修补入口
         val patchCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -787,7 +734,7 @@ class NexMainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         patchCard.addView(TextView(this).apply {
-            text = "选择 boot.img 生成修补包，刷入后激活本管理器"
+            text = "使用内置核心生成修补后的 Boot 镜像"
             textSize = 12f
             setTextColor(textSub)
             setPadding(0, dp(4), 0, 0)
@@ -812,9 +759,9 @@ class NexMainActivity : Activity() {
         }
         row.addView(TextView(this).apply {
             text = icon
-            textSize = 17f
+            textSize = 16f
             setTextColor(textMain)
-            width = dp(32)
+            width = dp(30)
         })
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -840,7 +787,7 @@ class NexMainActivity : Activity() {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             background = rounded(cardBg2, 24)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -848,8 +795,8 @@ class NexMainActivity : Activity() {
             ).apply { setMargins(0, 0, 0, dp(12)) }
         }
         wrapper.addView(TextView(this).apply {
-            text = "🔍"
-            textSize = 14f
+            text = "⌕"
+            textSize = 16f
             setTextColor(textSub)
             setPadding(0, 0, dp(8), 0)
         })
@@ -881,38 +828,46 @@ class NexMainActivity : Activity() {
 
     // ================= 超级用户 =================
 
+    private fun showSuSortMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        val menu = popup.menu
+        menu.setGroupCheckable(0, true, true)
+        val labels = arrayOf("应用名", "包名", "安装时间", "更新时间")
+        labels.forEachIndexed { idx, s ->
+            val item = menu.add(0, idx, idx, s)
+            item.isCheckable = true
+            item.isChecked = (suSortMode == idx)
+        }
+        menu.add(1, 4, 4, "倒序")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                in 0..3 -> suSortMode = item.itemId
+                4 -> suSortReverse = !suSortReverse
+            }
+            refreshSuperUserListOnly()
+            true
+        }
+        popup.show()
+    }
+
+    private fun showSuMoreMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 0, 0, if (showSystemApps) "隐藏系统应用" else "显示系统应用")
+        popup.setOnMenuItemClickListener {
+            showSystemApps = !showSystemApps
+            suLoaded = false
+            refreshSuperUserListOnly()
+            true
+        }
+        popup.show()
+    }
+
     private fun renderSuperUser(parent: LinearLayout) {
         addTopTitle(
             parent, "超级用户",
             listOf(
-                "☰" to { anchor ->
-                    val popup = PopupMenu(this, anchor)
-                    val opts = arrayOf("应用名", "包名", "安装时间", "更新时间", "倒序")
-                    opts.forEachIndexed { i, s -> popup.menu.add(0, i, i, s) }
-                    popup.setOnMenuItemClickListener { item ->
-                        when (item.itemId) {
-                            0 -> suSortMode = 0
-                            1 -> suSortMode = 1
-                            2 -> suSortMode = 2
-                            3 -> suSortMode = 3
-                            4 -> suSortReverse = !suSortReverse
-                        }
-                        refreshSuperUserListOnly()
-                        true
-                    }
-                    popup.show()
-                },
-                "⋮" to { anchor ->
-                    val popup = PopupMenu(this, anchor)
-                    popup.menu.add(0, 0, 0, if (showSystemApps) "隐藏系统应用" else "显示系统应用")
-                    popup.setOnMenuItemClickListener {
-                        showSystemApps = !showSystemApps
-                        suLoaded = false
-                        refreshSuperUserListOnly()
-                        true
-                    }
-                    popup.show()
-                }
+                "↓≡" to { anchor -> showSuSortMenu(anchor) },
+                "⋮" to { anchor -> showSuMoreMenu(anchor) }
             )
         )
         addSearchBar(parent)
@@ -977,14 +932,13 @@ class NexMainActivity : Activity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setPadding(dp(14), dp(12), dp(12), dp(12))
                 background = rounded(cardBg, 16)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, dp(10)) }
             }
-
             val iv = ImageView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
                     setMargins(0, 0, dp(12), 0)
@@ -1021,15 +975,21 @@ class NexMainActivity : Activity() {
                 text = if (root) "ROOT" else "UMOUNT"
                 textSize = 11f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (root) blueLight else purpleText)
+                setTextColor(if (root) blueLight else textSub)
                 setPadding(dp(8), dp(4), dp(8), dp(4))
-                background = rounded(if (root) bluePill else purplePill, 8)
+                background = rounded(if (root) bluePillBg else grayPillBg, 8)
             }
             card.addView(badge)
 
-            card.setOnClickListener {
-                showSuPolicyDialog(item)
+            val arrow = TextView(this).apply {
+                text = "›"
+                textSize = 20f
+                setTextColor(textSub)
+                setPadding(dp(8), 0, dp(2), 0)
             }
+            card.addView(arrow)
+
+            card.setOnClickListener { showSuPolicyDialog(item) }
             parent.addView(card)
         }
     }
@@ -1054,9 +1014,6 @@ class NexMainActivity : Activity() {
             if (isRootActive()) {
                 runSu("magisk --sqlite \"DELETE FROM policies WHERE uid=$uid\" 2>/dev/null")
                 runSu("magisk --sqlite \"INSERT INTO policies (uid, policy) VALUES ($uid, $policy)\" 2>/dev/null")
-                if (policy == 2) {
-                    runSu("magisk --sqlite \"DELETE FROM denylist WHERE process='${uid}'\" 2>/dev/null")
-                }
             }
             suLoaded = false
             runOnUiThread {
@@ -1068,27 +1025,30 @@ class NexMainActivity : Activity() {
 
     // ================= 模块 =================
 
+    private fun showModuleSortMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        val menu = popup.menu
+        menu.setGroupCheckable(0, true, true)
+        val i0 = menu.add(0, 0, 0, "可执行优先")
+        i0.isCheckable = true
+        i0.isChecked = moduleSortMode == 0
+        val i1 = menu.add(0, 1, 1, "已启用优先")
+        i1.isCheckable = true
+        i1.isChecked = moduleSortMode == 1
+        popup.setOnMenuItemClickListener { item ->
+            moduleSortMode = item.itemId
+            refreshModuleListOnly()
+            true
+        }
+        popup.show()
+    }
+
     private fun renderModules(parent: LinearLayout) {
         addTopTitle(
             parent, "模块",
             listOf(
-                "☰" to { anchor ->
-                    val popup = PopupMenu(this, anchor)
-                    popup.menu.add(0, 0, 0, "可执行优先")
-                    popup.menu.add(0, 1, 1, "已启用优先")
-                    popup.setOnMenuItemClickListener { item ->
-                        moduleSortMode = item.itemId
-                        refreshModuleListOnly()
-                        true
-                    }
-                    popup.show()
-                },
-                "↻" to {
-                    Thread {
-                        cachedModules = loadModulesData()
-                        runOnUiThread { refreshModuleListOnly() }
-                    }.start()
-                }
+                "⇩" to { _ -> pickModuleZip() },
+                "↓≡" to { anchor -> showModuleSortMenu(anchor) }
             )
         )
         addSearchBar(parent)
@@ -1190,12 +1150,7 @@ class NexMainActivity : Activity() {
             }
             topRow.addView(textCol)
 
-            val sw = Switch(this).apply {
-                isChecked = mod.enabled
-                setOnCheckedChangeListener { _, checked ->
-                    toggleModule(mod.id, checked)
-                }
-            }
+            val sw = makeSwitch(mod.enabled) { checked -> toggleModule(mod.id, checked) }
             topRow.addView(sw)
             card.addView(topRow)
 
@@ -1215,13 +1170,13 @@ class NexMainActivity : Activity() {
                 btnRow.addView(makePillBtn("▶ 执行") { runModuleAction(mod.id) })
             }
             if (mod.hasWebUi) {
-                btnRow.addView(makePillBtn("<> WebUI") { openWebUi(mod.id) })
+                btnRow.addView(makePillBtn("< >") { openWebUi(mod.id) })
             }
             val spacer = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
             }
             btnRow.addView(spacer)
-            btnRow.addView(makePillBtn("🗑 卸载") { removeModule(mod.id) })
+            btnRow.addView(makePillBtn("卸载") { removeModule(mod.id) })
             card.addView(btnRow)
             parent.addView(card)
         }
@@ -1247,117 +1202,134 @@ class NexMainActivity : Activity() {
     private fun renderSettings(parent: LinearLayout) {
         addTopTitle(parent, "设置")
 
-        // 更新与个性化
         val group0 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             background = rounded(cardBg, 18)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        addSwitchRow(group0, "检查更新", "在应用启动后自动检查是否有最新版（调试版默认关闭）", checkUpdates) {
+        addSwitchRow(group0, "↓", "检查更新", "在应用启动后自动检查是否有最新版", checkUpdates) {
             checkUpdates = it; saveBool("checkUpdates", it)
         }
-        addSwitchRow(group0, "检查模块更新", "在应用启动后自动检查模块更新（默认关闭）", checkModuleUpdates) {
+        addSwitchRow(group0, "⇩", "检查模块更新", "在应用启动后自动检查是否有最新版", checkModuleUpdates) {
             checkModuleUpdates = it; saveBool("checkModuleUpdates", it)
-        }
-        addClickRow(group0, "界面风格", "当前：Material 调试面板") {
-            Toast.makeText(this, "调试版固定 Material 风格", Toast.LENGTH_SHORT).show()
-        }
-        addClickRow(group0, "主题设置", if (darkMode) "当前：强制深色" else "当前：浅色") {
-            darkMode = !darkMode
-            saveBool("darkMode", darkMode)
-            switchTab(3)
-        }
-        addClickRow(group0, "App Profile 模板", "管理本地和在线 App Profile 模板") {
-            Toast.makeText(this, "App Profile 模板将在后续版本接入", Toast.LENGTH_SHORT).show()
         }
         parent.addView(group0)
 
-        // Root / 模块设置
         val group1 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             background = rounded(cardBg, 18)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        group1.addView(TextView(this).apply {
-            text = "Root / 模块"
-            textSize = 13f
-            setTextColor(blueLight)
-            setPadding(0, dp(4), 0, dp(6))
-        })
-        addClickRow(group1, "传统 SU 命令支持", "允许通过 /system/bin/su 获取 Root 权限（默认启用）") {
-            legacySu = !legacySu; saveBool("legacySu", legacySu); switchTab(3)
+        addClickRow(group1, "▤", "界面风格", "当前：Material 调试面板", "Material")
+        addClickRow(group1, "◐", "主题设置", "自定义更多主题选项", "›") {
+            Toast.makeText(this, "调试版强制深色主题", Toast.LENGTH_SHORT).show()
         }
-        addSwitchRow(group1, "卸载模块", "控制模块挂载与默认卸载策略", unmountModule) {
-            unmountModule = it; saveBool("unmountModule", it)
-        }
-        addSwitchRow(group1, "隐藏 SELinux 修改", "阻止应用检测 SELinux 修改", hideSelinux) {
-            hideSelinux = it; saveBool("hideSelinux", it)
-        }
-        addSwitchRow(group1, "SU 日志", "将 Root 相关事件记录到日志文件", suLog) {
-            suLog = it; saveBool("suLog", it)
-        }
-        addSwitchRow(group1, "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
-            adbRoot = it; saveBool("adbRoot", it)
-            if (isRootActive()) {
-                Thread { runSu("setprop service.adb.root ${if (it) 1 else 0}") }.start()
-            }
-        }
-        addSwitchRow(group1, "限制 Shell 仅可通过 ADB 获取 Root", "额外检查 shell 授权来源", restrictShell) {
-            restrictShell = it; saveBool("restrictShell", it)
-        }
-        addSwitchRow(group1, "使用软重启代替重启", "安装、更新或开关模块时使用软重启", softReboot) {
-            softReboot = it; saveBool("softReboot", it)
-        }
-        addSwitchRow(group1, "默认卸载模块", "对未自定义的应用移除模块修改", defaultUnmount) {
-            defaultUnmount = it; saveBool("defaultUnmount", it)
-        }
-        addSwitchRow(group1, "WebView 调试", "用于调试模块 WebUI", webViewDebug) {
-            webViewDebug = it; saveBool("webViewDebug", it)
-        }
-        addSwitchRow(group1, "自动越狱", "开机检测到 Permissive SELinux 时自动提权", autoJailbreak) {
-            autoJailbreak = it; saveBool("autoJailbreak", it)
+        addClickRow(group1, "▯", "App Profile 模板", "管理本地和在线的 App Profile 模板", "›") {
+            Toast.makeText(this, "后续版本接入", Toast.LENGTH_SHORT).show()
         }
         parent.addView(group1)
 
-        // 其他
         val group2 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             background = rounded(cardBg, 18)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        addClickRow(group2, "发送日志", "导出或查看当前管理器日志") {
-            val log = File(cacheDir, "nex_debug.log")
-            log.writeText("active=${isRootActive()}\nmodel=${Build.MODEL}\nkernel=${System.getProperty("os.version")}\n")
-            Toast.makeText(this, "日志已写入：${log.absolutePath}", Toast.LENGTH_LONG).show()
+        addValueRow(group2, "✓", "传统 SU 命令支持", "允许通过 /system/bin/su 获取 Root 权限", if (legacySu) "启用（默认）" else "已禁用") {
+            legacySu = !legacySu; saveBool("legacySu", legacySu); switchTab(3)
         }
-        addClickRow(group2, "关于", "屿川 Nex 调试版 v1.0.0-debug · 包名 $packageName") {
+        addSwitchRow(group2, "⊘", "卸载模块（内核级）", "在内核给需要的应用卸载模块", unmountModule) {
+            unmountModule = it; saveBool("unmountModule", it)
+        }
+        addSwitchRow(group2, "✓", "隐藏 SELinux 修改", "阻止应用检测 SELinux 修改", hideSelinux) {
+            hideSelinux = it; saveBool("hideSelinux", it)
+        }
+        addSwitchRow(group2, "≡", "SU 日志", "将 Root 相关事件记录到 SU 日志文件中", suLog) {
+            suLog = it; saveBool("suLog", it)
+        }
+        addSwitchRow(group2, "🤖", "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
+            adbRoot = it; saveBool("adbRoot", it)
+        }
+        addSwitchRow(group2, "✓", "限制 Shell 仅可通过 ADB 获取 Root", "授权 Shell 后的额外检查，防止应用提权到 shell 后进一步获取 Root", restrictShell) {
+            restrictShell = it; saveBool("restrictShell", it)
+        }
+        addSwitchRow(group2, "↻", "使用软重启代替重启", "安装、更新或开关模块时使用软重启代替完整重启", softReboot) {
+            softReboot = it; saveBool("softReboot", it)
+        }
+        parent.addView(group2)
+
+        val group3 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = rounded(cardBg, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(14)) }
+        }
+        addSwitchRow(group3, "≡", "默认卸载模块", "App Profile 中「卸载模块」的全局默认值", defaultUnmount) {
+            defaultUnmount = it; saveBool("defaultUnmount", it)
+        }
+        addSwitchRow(group3, "< >", "WebView 调试", "可用于调试 WebUI，请仅在需要时启用", webViewDebug) {
+            webViewDebug = it; saveBool("webViewDebug", it)
+        }
+        addSwitchRow(group3, "⚡", "自动越狱", "开机检测到 Permissive SELinux 时自动提权", autoJailbreak) {
+            autoJailbreak = it; saveBool("autoJailbreak", it)
+        }
+        parent.addView(group3)
+
+        val group4 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = rounded(cardBg, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(14)) }
+        }
+        addClickRow(group4, "🐞", "发送日志", "", "›") {
+            Toast.makeText(this, "调试版日志入口已就绪", Toast.LENGTH_SHORT).show()
+        }
+        addClickRow(group4, "ⓘ", "关于", "", "›") {
             AlertDialog.Builder(this)
                 .setTitle("关于 屿川 Nex")
-                .setMessage("名称：屿川 Nex\n版本：v1.0.0-debug (32775-7)\n包名：$packageName\n内核：${System.getProperty("os.version")}\n设备：${Build.MODEL}")
+                .setMessage("名称：屿川 Nex\n版本：v1.0.0-debug (32775-7)\n包名：$packageName")
                 .setPositiveButton("确定", null)
                 .show()
         }
-        parent.addView(group2)
+        parent.addView(group4)
     }
 
-    private fun addSwitchRow(parent: LinearLayout, title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    private fun addSwitchRow(
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        sub: String,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit
+    ) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
         }
+        row.addView(TextView(this).apply {
+            text = icon
+            textSize = 16f
+            setTextColor(textMain)
+            width = dp(30)
+        })
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1368,43 +1340,80 @@ class NexMainActivity : Activity() {
             setTextColor(textMain)
             setTypeface(typeface, Typeface.BOLD)
         })
-        col.addView(TextView(this).apply {
-            text = sub
-            textSize = 12f
-            setTextColor(textSub)
-            setPadding(0, dp(2), 0, 0)
-        })
-        row.addView(col)
-        val sw = Switch(this).apply {
-            isChecked = checked
-            setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
+        if (sub.isNotEmpty()) {
+            col.addView(TextView(this).apply {
+                text = sub
+                textSize = 12f
+                setTextColor(textSub)
+                setPadding(0, dp(2), 0, 0)
+            })
         }
-        row.addView(sw)
+        row.addView(col)
+        row.addView(makeSwitch(checked, onChange))
         parent.addView(row)
     }
 
-    private fun addClickRow(parent: LinearLayout, title: String, sub: String, onClick: () -> Unit) {
+    private fun addClickRow(
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        sub: String,
+        rightText: String,
+        onClick: () -> Unit
+    ) {
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(11), 0, dp(11))
             setOnClickListener { onClick() }
         }
         row.addView(TextView(this).apply {
+            text = icon
+            textSize = 16f
+            setTextColor(textMain)
+            width = dp(30)
+        })
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(this).apply {
             text = title
             textSize = 15f
             setTextColor(textMain)
             setTypeface(typeface, Typeface.BOLD)
         })
-        row.addView(TextView(this).apply {
-            text = sub
-            textSize = 12f
-            setTextColor(textSub)
-            setPadding(0, dp(2), 0, 0)
-        })
+        if (sub.isNotEmpty()) {
+            col.addView(TextView(this).apply {
+                text = sub
+                textSize = 12f
+                setTextColor(textSub)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        row.addView(col)
+        if (rightText.isNotEmpty()) {
+            row.addView(TextView(this).apply {
+                text = rightText
+                textSize = 13f
+                setTextColor(textSub)
+            })
+        }
         parent.addView(row)
     }
 
-    // ================= 核心读写与执行 =================
+    private fun addValueRow(
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        sub: String,
+        value: String,
+        onClick: () -> Unit
+    ) {
+        addClickRow(parent, icon, title, sub, value, onClick)
+    }
+
+    // ================= 核心读写 =================
 
     private fun runSu(cmd: String): String {
         return try {
@@ -1440,7 +1449,7 @@ class NexMainActivity : Activity() {
 
     private fun loadSuperUserData() {
         val list = ArrayList<SuInfo>()
-        val uidMap = LinkedHashMap<Int, Int>() // uid -> policy
+        val uidMap = LinkedHashMap<Int, Int>()
         val out = runSu("magisk --sqlite 'SELECT uid, policy FROM policies' 2>/dev/null")
         for (line in out.lines()) {
             val parts = line.split("|")
@@ -1448,13 +1457,6 @@ class NexMainActivity : Activity() {
                 val uid = parts[0].trim().toIntOrNull() ?: continue
                 val policy = parts[1].trim().toIntOrNull() ?: continue
                 uidMap[uid] = policy
-            }
-        }
-        // 调试兼容：如果底层有 KernelSU 或其它策略表，尝试补充读取
-        if (uidMap.isEmpty()) {
-            val ksuOut = runSu("ls /data/adb/ksu 2>/dev/null")
-            if (ksuOut.isNotEmpty()) {
-                // 占位，不伪造应用，保持真实
             }
         }
         for ((uid, policy) in uidMap) {
@@ -1609,7 +1611,7 @@ class NexMainActivity : Activity() {
         if (!copyIfExists(File(nativeDir, "libmagiskboot.so"), mb)) {
             val fallback = File("/data/adb/magisk/magiskboot")
             if (!copyIfExists(fallback, mb)) {
-                return "未找到内置 magiskboot 核心，请确认 APK 内 jniLibs 包含 libmagiskboot.so"
+                return "未找到内置 magiskboot 核心"
             }
         }
 
@@ -1787,4 +1789,4 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         mp.write_text(m, encoding="utf-8")
         break
 
-print("All YuChuan Nex debug UI patches applied.")
+print("All YuChuan Nex dark debug UI patches applied.")
