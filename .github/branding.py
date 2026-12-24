@@ -5,13 +5,12 @@ import subprocess
 
 root = pathlib.Path(".")
 
-# 0. 双保险清理坏掉的 sccache
+# 0. 清理坏掉的 sccache
 for p in ("/usr/local/bin/sccache", "/usr/bin/sccache"):
     try:
         subprocess.run(["sudo", "rm", "-f", p], check=False)
     except Exception:
         pass
-print("cleaned sccache")
 
 
 def sub(path, old, new, required=False):
@@ -28,7 +27,6 @@ def sub(path, old, new, required=False):
             raise SystemExit("pattern not found: " + path)
         return False
     p.write_text(s.replace(old, new, 1), encoding="utf-8")
-    print("patched " + path)
     return True
 
 
@@ -46,7 +44,6 @@ def regex_sub(path, pattern, repl, required=False):
         return False
     if ns != s:
         p.write_text(ns, encoding="utf-8")
-        print("patched " + path)
     return True
 
 
@@ -146,7 +143,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 5. 清理 core manifest 里的旧 UI Activity（避免引用被删掉的 Compose 页面）
+# 5. 清理 core manifest 里的旧 UI Activity
 core_manifest = root / "app/core/src/main/AndroidManifest.xml"
 if core_manifest.exists():
     cm = core_manifest.read_text(encoding="utf-8")
@@ -157,7 +154,7 @@ if core_manifest.exists():
     cm = re.sub(r"<provider\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</provider>", "", cm)
     core_manifest.write_text(cm, encoding="utf-8")
 
-# 6. 重建完全独立的 app/apk（纯 Android View，无 Compose）
+# 6. 重建完全独立的 app/apk（纯 Android View，无 Compose，适配 AGP 9 内置 Kotlin）
 apk_dir = root / "app/apk"
 if apk_dir.exists():
     shutil.rmtree(apk_dir)
@@ -167,7 +164,6 @@ if apk_dir.exists():
 
 build_gradle = '''plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -198,10 +194,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 }
 
@@ -1444,5 +1436,3 @@ class NexMainActivity : Activity() {
 }
 '''
 (apk_dir / "src/main/java/com/yuchuan/nex/NexMainActivity.kt").write_text(main_kt, encoding="utf-8")
-
-print("All YuChuan Nex independent manager patches applied.")
