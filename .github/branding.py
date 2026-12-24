@@ -1,16 +1,7 @@
 import pathlib
 import re
-import shutil
-import subprocess
 
 root = pathlib.Path(".")
-
-# 清理可能残留的坏 sccache（build.yml 已放占位脚本）
-for p in ("/usr/local/bin/sccache", "/usr/bin/sccache"):
-    try:
-        subprocess.run(["sudo", "rm", "-f", p], check=False)
-    except Exception:
-        pass
 
 
 def sub(path, old, new, required=False):
@@ -63,7 +54,11 @@ for fp in (root / "app").rglob("*"):
         if "ic_launcher_art_outline" in s:
             fp.write_text(s.replace("ic_launcher_art_outline", "ic_launcher_art"), encoding="utf-8")
 
-# 3. core 层颜色、关闭更新、图标资源
+# 3. 基础品牌、颜色、关闭更新、强制深色
+sub("app/core/src/main/AndroidManifest.xml",
+    'android:label="Magisk"',
+    'android:label="屿川 Nex"')
+
 sub("app/core/src/main/res/values/colors.xml",
     '<color name="ic_launcher_background">#00AF9C</color>',
     '<color name="ic_launcher_background">#0B1220</color>')
@@ -75,6 +70,14 @@ regex_sub("app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt",
           r"preference\(Key\.CHECK_MODULE_UPDATES,\s*true\)",
           "preference(Key.CHECK_MODULE_UPDATES, false)")
 
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "Color(0xFF00AF9C)", "Color(0xFF3D7BFF)")
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "0xFF00AF9C", "0xFF3D7BFF")
+sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
+    "val isDarkTheme = mode.isDark(isDark)", "val isDarkTheme = true")
+
+# 4. 资源映射与自适应图标三件套
 sub("app/core/src/main/res/values/resources.xml",
     '<drawable name="ic_launcher">@drawable/ic_logo</drawable>',
     '<drawable name="ic_launcher">@drawable/ic_launcher_art</drawable>')
@@ -106,7 +109,29 @@ for rel in (
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(launcher, encoding="utf-8")
 
-# 4. core 去 Magisk 文案
+# 5. 替换旧图标引用
+kt_icon_re = re.compile(
+    r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
+)
+for base in ("app/apk/src/main/java", "app/core/src/main/java"):
+    for fp in (root / base).rglob("*.kt"):
+        if "com/yuchuan/nex" in str(fp).replace("\\", "/"):
+            continue
+        s = fp.read_text(encoding="utf-8")
+        ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
+        if ns != s:
+            fp.write_text(ns, encoding="utf-8")
+
+xml_icon_re = re.compile(r"@drawable/ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b")
+for fp in (root / "app/core/src/main/res").rglob("*.xml"):
+    if "strings.xml" in fp.name:
+        continue
+    s = fp.read_text(encoding="utf-8")
+    ns = xml_icon_re.sub("@drawable/ic_launcher_art", s)
+    if ns != s:
+        fp.write_text(ns, encoding="utf-8")
+
+# 6. 全局去 Magisk 显示文本（跳过新建的 com/yuchuan/nex）
 def debrand_xml_text(text):
     def repl(m):
         inner = m.group(0)
@@ -121,126 +146,48 @@ for fp in (root / "app/core/src/main/res").glob("values*/strings.xml"):
     if ns != txt:
         fp.write_text(ns, encoding="utf-8")
 
-kt_icon_re = re.compile(
-    r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
-)
-for fp in (root / "app/core/src/main/java").rglob("*.kt"):
-    s = fp.read_text(encoding="utf-8")
-    ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
-    if ns != s:
-        fp.write_text(ns, encoding="utf-8")
-
-xml_icon_re = re.compile(r"@drawable/ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b")
-for fp in (root / "app/core/src/main/res").rglob("*.xml"):
-    if "strings.xml" in fp.name:
-        continue
-    s = fp.read_text(encoding="utf-8")
-    ns = xml_icon_re.sub("@drawable/ic_launcher_art", s)
-    if ns != s:
-        fp.write_text(ns, encoding="utf-8")
+for base in ("app/apk/src/main/java", "app/core/src/main/java"):
+    for fp in (root / base).rglob("*.kt"):
+        if "com/yuchuan/nex" in str(fp).replace("\\", "/"):
+            continue
+        txt = fp.read_text(encoding="utf-8")
+        lines = []
+        changed = False
+        for line in txt.splitlines(keepends=True):
+            low = line.lower()
+            if (
+                "http://" in low
+                or "https://" in low
+                or "com.topjohnwu.magisk" in low
+                or "/data/adb/magisk" in low
+                or "magiskboot" in low
+                or "magiskpolicy" in low
+                or "magiskinit" in low
+            ):
+                lines.append(line)
+                continue
+            nl = line
+            for old_s, new_s in (
+                ('"Magisk"', '"屿川 Nex"'),
+                ('"Magisk-"', '"屿川 Nex-"'),
+                ('"Magisk "', '"屿川 Nex "'),
+                ('" Magisk"', '" 屿川 Nex"'),
+            ):
+                if old_s in nl:
+                    nl = nl.replace(old_s, new_s)
+            if nl != line:
+                changed = True
+            lines.append(nl)
+        if changed:
+            fp.write_text("".join(lines), encoding="utf-8")
 
 sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 5. 清理 core manifest 里的旧 UI Activity
-core_manifest = root / "app/core/src/main/AndroidManifest.xml"
-if core_manifest.exists():
-    cm = core_manifest.read_text(encoding="utf-8")
-    cm = re.sub(r"<activity\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</activity>", "", cm)
-    cm = re.sub(r"<activity\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*/>", "", cm)
-    cm = re.sub(r"<service\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</service>", "", cm)
-    cm = re.sub(r"<receiver\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</receiver>", "", cm)
-    cm = re.sub(r"<provider\b[^>]*com\.topjohnwu\.magisk\.ui\.[^>]*>[\s\S]*?</provider>", "", cm)
-    core_manifest.write_text(cm, encoding="utf-8")
-
-# 6. 重建完全独立的 app/apk
-apk_dir = root / "app/apk"
-if apk_dir.exists():
-    shutil.rmtree(apk_dir)
-
-(apk_dir / "src/main/java/com/yuchuan/nex").mkdir(parents=True, exist_ok=True)
-(apk_dir / "src/main/res/drawable").mkdir(parents=True, exist_ok=True)
-
-# 复制图标到 apk 资源目录，供 Manifest 使用
-shutil.copy2(art, apk_dir / "src/main/res/drawable/ic_launcher_art.png")
-
-# 适配 AGP 9 + SDK 37.2 + 核心库脱糖
-build_gradle = '''plugins {
-    id("com.android.application")
-}
-
-android {
-    namespace = "com.yuchuan.nex"
-    compileSdk {
-        version = release(37) {
-            minorApiLevel = 2
-        }
-    }
-
-    defaultConfig {
-        applicationId = "com.yuchuan.nex"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 31100
-        versionName = "1.0.0"
-    }
-
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
-    }
-
-    compileOptions {
-        isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
-        }
-    }
-}
-
-dependencies {
-    implementation(project(":core"))
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-}
-'''
-(apk_dir / "build.gradle.kts").write_text(build_gradle, encoding="utf-8")
-
-manifest_xml = '''<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <application
-        android:allowBackup="false"
-        android:extractNativeLibs="true"
-        android:icon="@drawable/ic_launcher_art"
-        android:roundIcon="@drawable/ic_launcher_art"
-        android:label="屿川 Nex"
-        android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity
-            android:name=".NexMainActivity"
-            android:exported="true"
-            android:label="屿川 Nex">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-        <activity
-            android:name=".WebUiActivity"
-            android:exported="false"
-            android:label="WebUI" />
-    </application>
-</manifest>
-'''
-(apk_dir / "src/main/AndroidManifest.xml").write_text(manifest_xml, encoding="utf-8")
+# 7. 只新增独立原生界面文件，不删 app/apk，不改它的 build.gradle.kts
+nex_dir = root / "app/apk/src/main/java/com/yuchuan/nex"
+nex_dir.mkdir(parents=True, exist_ok=True)
 
 webui_kt = r'''package com.yuchuan.nex
 
@@ -361,7 +308,7 @@ class WebUiActivity : Activity() {
     }
 }
 '''
-(apk_dir / "src/main/java/com/yuchuan/nex/WebUiActivity.kt").write_text(webui_kt, encoding="utf-8")
+(nex_dir / "WebUiActivity.kt").write_text(webui_kt, encoding="utf-8")
 
 main_kt = r'''package com.yuchuan.nex
 
@@ -720,7 +667,7 @@ class NexMainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         patchCard.addView(TextView(this).apply {
-            text = "使用内置核心（magiskboot / magiskinit）生成修补后的 Boot 镜像"
+            text = "使用内置核心生成修补后的 Boot 镜像"
             textSize = 12f
             setTextColor(textSub)
             setPadding(0, dp(4), 0, 0)
@@ -1042,7 +989,7 @@ class NexMainActivity : Activity() {
             setTextColor(blueLight)
             setPadding(0, dp(4), 0, dp(8))
         })
-        addSwitchRow(group1, "Zygisk", "模块化 Zygisk 开关（刷入本体系 Boot 后生效）", zygiskOn) {
+        addSwitchRow(group1, "Zygisk", "模块化 Zygisk 开关", zygiskOn) {
             toggleZygisk(it)
         }
         addSwitchRow(group1, "随机文件名", "随机修补映像和 tar 文件名", randomNameOn) {
@@ -1445,4 +1392,47 @@ class NexMainActivity : Activity() {
     }
 }
 '''
-(apk_dir / "src/main/java/com/yuchuan/nex/NexMainActivity.kt").write_text(main_kt, encoding="utf-8")
+(nex_dir / "NexMainActivity.kt").write_text(main_kt, encoding="utf-8")
+
+# 8. Manifest 只做安全替换：旧 LAUNCHER 改为 DEFAULT，追加 NexMainActivity 入口
+for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if not mp.exists():
+        continue
+    m = mp.read_text(encoding="utf-8")
+    m2 = re.sub(
+        r'<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*/>',
+        '<category android:name="android.intent.category.DEFAULT" />',
+        m,
+    )
+    if m2 != m:
+        mp.write_text(m2, encoding="utf-8")
+
+launcher_activity = '''
+        <activity
+            android:name="com.yuchuan.nex.NexMainActivity"
+            android:exported="true"
+            android:label="屿川 Nex"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.yuchuan.nex.WebUiActivity"
+            android:exported="false"
+            android:label="WebUI"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+'''
+for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if not mp.exists():
+        continue
+    m = mp.read_text(encoding="utf-8")
+    if "com.yuchuan.nex.NexMainActivity" not in m and "</application>" in m:
+        m = m.replace("</application>", launcher_activity + "    </application>", 1)
+        mp.write_text(m, encoding="utf-8")
+        break
+
+print("All YuChuan Nex safe patches applied.")
