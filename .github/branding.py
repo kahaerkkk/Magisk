@@ -1,5 +1,6 @@
 import pathlib
 import re
+import shutil
 
 root = pathlib.Path(".")
 
@@ -185,7 +186,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 7. 写入深色模板原生界面
+# 7. 写入成品版原生界面
 nex_dir = root / "app/apk/src/main/java/com/yuchuan/nex"
 nex_dir.mkdir(parents=True, exist_ok=True)
 
@@ -338,12 +339,16 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipFile
 
 @Suppress("DEPRECATION")
 class NexMainActivity : Activity() {
 
     private var currentTab = 0
+    private var rootActive = false
     private var contentBox: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
     private var fab: TextView? = null
@@ -420,7 +425,7 @@ class NexMainActivity : Activity() {
         }
     }
 
-    private fun prefs() = getSharedPreferences("yuchuan_nex_debug", MODE_PRIVATE)
+    private fun prefs() = getSharedPreferences("yuchuan_nex", MODE_PRIVATE)
 
     private fun loadSettings() {
         val p = prefs()
@@ -455,9 +460,12 @@ class NexMainActivity : Activity() {
         prefs().edit().putString(key, value).apply()
     }
 
+    private fun versionLabel(): String = "v1.0.0 (31100)"
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadSettings()
+        rootActive = isRootActive()
         window.statusBarColor = bgMain
         window.navigationBarColor = bgMain
 
@@ -475,7 +483,7 @@ class NexMainActivity : Activity() {
 
         contentBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(118))
+            setPadding(dp(16), dp(18), dp(16), if (rootActive) dp(118) else dp(36))
         }
         scroll.addView(contentBox)
         rootFrame.addView(scroll)
@@ -515,9 +523,35 @@ class NexMainActivity : Activity() {
         switchTab(0)
     }
 
+    override fun onResume() {
+        super.onResume()
+        val now = isRootActive()
+        if (now != rootActive) {
+            rootActive = now
+            suLoaded = false
+            cachedModules = emptyList()
+            modulesLoading = false
+            contentBox?.setPadding(dp(16), dp(18), dp(16), if (rootActive) dp(118) else dp(36))
+            rebuildBottomBar()
+            if (!rootActive) {
+                switchTab(0)
+            } else {
+                switchTab(currentTab)
+            }
+        } else {
+            rebuildBottomBar()
+        }
+    }
+
     private fun rebuildBottomBar() {
         val bar = bottomBar ?: return
         bar.removeAllViews()
+        if (!rootActive) {
+            bar.visibility = View.GONE
+            fab?.visibility = View.GONE
+            return
+        }
+        bar.visibility = View.VISIBLE
         val titles = arrayOf("主页", "超级用户", "模块", "设置")
         val icons = arrayOf("⌂", "#", "◈", "⚙")
         for (i in titles.indices) {
@@ -548,9 +582,13 @@ class NexMainActivity : Activity() {
     }
 
     private fun switchTab(index: Int) {
+        if (!rootActive && index != 0) {
+            Toast.makeText(this, "请先修补 Boot 并获取 SU 权限", Toast.LENGTH_SHORT).show()
+            return
+        }
         currentTab = index
         rebuildBottomBar()
-        fab?.visibility = if (index == 2) View.VISIBLE else View.GONE
+        fab?.visibility = if (rootActive && index == 2) View.VISIBLE else View.GONE
         val box = contentBox ?: return
         box.removeAllViews()
         when (index) {
@@ -618,7 +656,7 @@ class NexMainActivity : Activity() {
         popup.setOnMenuItemClickListener { item ->
             val cmd = items[item.itemId].second
             if (!isRootActive()) {
-                Toast.makeText(this, "当前 Root 未激活，无法执行：${items[item.itemId].first}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "当前 Root 未激活，无法执行", Toast.LENGTH_SHORT).show()
             } else {
                 Thread { runSu(cmd) }.start()
             }
@@ -646,13 +684,15 @@ class NexMainActivity : Activity() {
             textSize = 22f
             setTextColor(textMain)
             setPadding(dp(12), dp(6), dp(4), dp(6))
-            setOnClickListener { v: View -> showRebootMenu(v) }
+            setOnClickListener { v: View ->
+                if (rootActive) showRebootMenu(v) else Toast.makeText(this, "未修补 Boot，暂无重启控制", Toast.LENGTH_SHORT).show()
+            }
         }
         topRow.addView(powerBtn)
         parent.addView(topRow)
 
-        val active = isRootActive()
-        val verLabel = "v1.0.0-debug (32775-7)"
+        val active = rootActive || isRootActive()
+        val verLabel = versionLabel()
 
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -668,13 +708,13 @@ class NexMainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         leftCol.addView(TextView(this).apply {
-            text = if (active) "工作中" else "未激活"
+            text = if (active) "工作中" else "未安装"
             textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(if (active) greenAccent else redAccent)
         })
         leftCol.addView(TextView(this).apply {
-            text = "版本：$verLabel"
+            text = if (active) "版本：$verLabel" else "点击安装 / 修补 Boot"
             textSize = 13f
             setTextColor(if (active) Color.parseColor("#B8D8C0") else Color.parseColor("#F4B8B5"))
             setPadding(0, dp(6), 0, 0)
@@ -745,13 +785,13 @@ class NexMainActivity : Activity() {
             setOnClickListener { showBootPatchDialog() }
         }
         patchCard.addView(TextView(this).apply {
-            text = "修补 Boot 镜像 / 安装 Root"
+            text = if (active) "重新修补 Boot 镜像" else "修补 Boot 镜像 / 安装 Root"
             textSize = 15f
             setTextColor(textMain)
             setTypeface(typeface, Typeface.BOLD)
         })
         patchCard.addView(TextView(this).apply {
-            text = "使用内置核心生成修补后的 Boot 镜像"
+            text = "使用内置核心生成修补后的 Boot 镜像，刷入后解锁全部功能"
             textSize = 12f
             setTextColor(textSub)
             setPadding(0, dp(4), 0, 0)
@@ -762,8 +802,8 @@ class NexMainActivity : Activity() {
     private fun showBootPatchDialog() {
         AlertDialog.Builder(this)
             .setTitle("修补 Boot 镜像")
-            .setMessage("1. 选择原机 boot.img\n2. 使用内置核心生成 nex_patched_boot.img\n3. 输出到 /sdcard/Download/\n\n是否现在选择 boot.img？")
-            .setPositiveButton("选择 boot.img") { _, _ -> pickBootImage() }
+            .setMessage("1. 选择原机 boot.img / init_boot.img\n2. 自动备份原分区\n3. 使用内置核心生成并刷入修补镜像\n\n是否现在选择镜像？")
+            .setPositiveButton("选择镜像") { _, _ -> pickBootImage() }
             .setNegativeButton("取消", null)
             .show()
     }
@@ -936,7 +976,7 @@ class NexMainActivity : Activity() {
                 setPadding(0, dp(70), 0, dp(8))
             })
             parent.addView(TextView(this).apply {
-                text = if (isRootActive()) "尚无应用请求超级用户权限" else "Root 未激活，暂无超级用户应用"
+                text = "尚无应用请求超级用户权限"
                 textSize = 14f
                 setTextColor(textSub)
                 gravity = Gravity.CENTER
@@ -1129,7 +1169,7 @@ class NexMainActivity : Activity() {
                 setPadding(0, dp(70), 0, dp(8))
             })
             parent.addView(TextView(this).apply {
-                text = if (isRootActive()) "未安装任何模块" else "Root 未激活，无法读取模块目录"
+                text = "未安装任何模块"
                 textSize = 14f
                 setTextColor(textSub)
                 gravity = Gravity.CENTER
@@ -1266,7 +1306,7 @@ class NexMainActivity : Activity() {
                 val data = loadModulesData()
                 runOnUiThread {
                     cachedModules = data
-                    Toast.makeText(this, "已${if (it) "开启" else "关闭"}模块更新检查，并刷新模块列表", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "已${if (it) "开启" else "关闭"}模块更新检查", Toast.LENGTH_SHORT).show()
                     if (currentTab == 2) refreshModuleListOnly()
                 }
             }.start()
@@ -1287,7 +1327,6 @@ class NexMainActivity : Activity() {
                 uiStyle = picked
                 saveStr("uiStyle", picked)
                 switchTab(3)
-                Toast.makeText(this, "界面风格已切换为：$picked", Toast.LENGTH_SHORT).show()
             }
         }
         addClickRow(group1, "◐", "主题设置", "当前强调色：$accentColor", "›") {
@@ -1303,7 +1342,6 @@ class NexMainActivity : Activity() {
                 appProfile = picked
                 saveStr("appProfile", picked)
                 switchTab(3)
-                Toast.makeText(this, "已选择模板：$picked", Toast.LENGTH_SHORT).show()
             }
         }
         parent.addView(group1)
@@ -1320,45 +1358,33 @@ class NexMainActivity : Activity() {
         addValueRow(group2, "✓", "传统 SU 命令支持", "允许通过 /system/bin/su 获取 Root 权限", if (legacySu) "启用（默认）" else "已禁用") {
             legacySu = !legacySu
             saveBool("legacySu", legacySu)
-            Thread {
-                runSu("test -e /system/bin/su && echo ok || true")
-            }.start()
+            Thread { runSu("test -e /system/bin/su && echo ok || true") }.start()
             switchTab(3)
         }
         addSwitchRow(group2, "⊘", "卸载模块（内核级）", "在内核给需要的应用卸载模块", unmountModule) {
             unmountModule = it
             saveBool("unmountModule", it)
-            Thread {
-                runSu("setprop yuchuan.unmount_module ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop yuchuan.unmount_module ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
         addSwitchRow(group2, "✓", "隐藏 SELinux 修改", "阻止应用检测 SELinux 修改", hideSelinux) {
             hideSelinux = it
             saveBool("hideSelinux", it)
-            Thread {
-                runSu("setprop yuchuan.hide_selinux ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop yuchuan.hide_selinux ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
         addSwitchRow(group2, "≡", "SU 日志", "将 Root 相关事件记录到 SU 日志文件中", suLog) {
             suLog = it
             saveBool("suLog", it)
-            Thread {
-                runSu("setprop yuchuan.su_log ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop yuchuan.su_log ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
-        addSwitchRow(group2, "🤖", "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
+        addSwitchRow(group2, "ADB", "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
             adbRoot = it
             saveBool("adbRoot", it)
-            Thread {
-                runSu("setprop service.adb.root ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop service.adb.root ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
         addSwitchRow(group2, "✓", "限制 Shell 仅可通过 ADB 获取 Root", "授权 Shell 后的额外检查，防止应用提权到 shell 后进一步获取 Root", restrictShell) {
             restrictShell = it
             saveBool("restrictShell", it)
-            Thread {
-                runSu("setprop yuchuan.restrict_shell ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop yuchuan.restrict_shell ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
         addSwitchRow(group2, "↻", "使用软重启代替重启", "安装、更新或开关模块时使用软重启代替完整重启", softReboot) {
             softReboot = it
@@ -1378,9 +1404,7 @@ class NexMainActivity : Activity() {
         addSwitchRow(group3, "≡", "默认卸载模块", "App Profile 中「卸载模块」的全局默认值", defaultUnmount) {
             defaultUnmount = it
             saveBool("defaultUnmount", it)
-            Thread {
-                runSu("setprop yuchuan.default_unmount ${if (it) 1 else 0} 2>/dev/null")
-            }.start()
+            Thread { runSu("setprop yuchuan.default_unmount ${if (it) 1 else 0} 2>/dev/null") }.start()
         }
         addSwitchRow(group3, "< >", "WebView 调试", "可用于调试 WebUI，请仅在需要时启用", webViewDebug) {
             webViewDebug = it
@@ -1407,7 +1431,7 @@ class NexMainActivity : Activity() {
             text = icon
             textSize = 16f
             setTextColor(textMain)
-            width = dp(30)
+            width = dp(34)
         })
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1450,7 +1474,7 @@ class NexMainActivity : Activity() {
             text = icon
             textSize = 16f
             setTextColor(textMain)
-            width = dp(30)
+            width = dp(34)
         })
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1511,6 +1535,7 @@ class NexMainActivity : Activity() {
         return try {
             val pb = ProcessBuilder(*cmd)
             pb.directory(workDir)
+            pb.environment()["LD_LIBRARY_PATH"] = applicationInfo.nativeLibraryDir
             pb.redirectErrorStream(true)
             val proc = pb.start()
             val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -1583,20 +1608,13 @@ class NexMainActivity : Activity() {
         if (runSu("test -d /data/adb/modules && echo YES").trim() == "YES") {
             dirs.add("/data/adb/modules")
         }
-        if (runSu("test -d /data/adb/ksu/modules && echo YES").trim() == "YES") {
-            dirs.add("/data/adb/ksu/modules")
-        }
         return dirs
     }
 
     private fun loadModulesData(): List<ModInfo> {
         val list = ArrayList<ModInfo>()
         val seen = HashSet<String>()
-        val bases = findModuleBaseDirs()
-        if (bases.isEmpty() && !isRootActive()) {
-            return list
-        }
-        for (base in bases) {
+        for (base in findModuleBaseDirs()) {
             val out = runSu("ls -1 $base 2>/dev/null")
             val ids = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
             for (id in ids) {
@@ -1624,24 +1642,13 @@ class NexMainActivity : Activity() {
         return list
     }
 
-    private fun moduleDir(id: String): String {
-        for (base in findModuleBaseDirs()) {
-            if (runSu("test -d $base/$id && echo YES").trim() == "YES") {
-                return "$base/$id"
-            }
-        }
-        return "/data/adb/modules/$id"
-    }
+    private fun moduleDir(id: String): String = "/data/adb/modules/$id"
 
     private fun toggleModule(id: String, enable: Boolean) {
         Thread {
             val dir = moduleDir(id)
             if (isRootActive()) {
-                if (enable) {
-                    runSu("rm -f $dir/disable")
-                } else {
-                    runSu("touch $dir/disable")
-                }
+                if (enable) runSu("rm -f $dir/disable") else runSu("touch $dir/disable")
             }
             runOnUiThread {
                 Toast.makeText(this, "已${if (enable) "启用" else "禁用"}模块，重启后生效", Toast.LENGTH_SHORT).show()
@@ -1718,7 +1725,7 @@ class NexMainActivity : Activity() {
                 type = "*/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
-            startActivityForResult(Intent.createChooser(intent, "选择 boot.img"), 2001)
+            startActivityForResult(Intent.createChooser(intent, "选择 boot.img / init_boot.img"), 2001)
         } catch (e: Exception) {
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
         }
@@ -1736,11 +1743,6 @@ class NexMainActivity : Activity() {
         if (magiskOut.contains("Done") || magiskOut.contains("success", true)) {
             return magiskOut
         }
-        val ksudOut = runSu("ksud module install '${zipFile.absolutePath}' 2>&1")
-        if (ksudOut.isNotEmpty() && !ksudOut.contains("not found")) {
-            return ksudOut
-        }
-        // 兜底：直接解压 module.prop 到 modules_update
         return try {
             val zf = ZipFile(zipFile)
             var modId = ""
@@ -1813,34 +1815,29 @@ class NexMainActivity : Activity() {
         copyIfExists(File(nativeDir, "libmagisk32.so"), magisk32)
         if (!copyIfExists(File(nativeDir, "libstub.so"), stubApk)) {
             try {
-                assets.open("stub.apk").use { input ->
-                    FileOutputStream(stubApk).use { output -> input.copyTo(output) }
+                assets.open("stub.apk").use { inp ->
+                    FileOutputStream(stubApk).use { out -> inp.copyTo(out) }
                 }
             } catch (_: Exception) {
             }
         }
 
         if (hasRamdisk && magiskInit.exists()) {
-            val cpioArgs = StringBuilder()
-            cpioArgs.append("mkdir 0755 overlay.d\n")
-            cpioArgs.append("mkdir 0755 overlay.d/sbin\n")
-            cpioArgs.append("add 0755 init magiskinit\n")
+            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "mkdir 0755 overlay.d")
+            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "mkdir 0755 overlay.d/sbin")
+            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0755 init magiskinit")
             if (magiskPolicy.exists()) {
-                cpioArgs.append("add 0644 overlay.d/sbin/magiskpolicy magiskpolicy\n")
+                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magiskpolicy magiskpolicy")
             }
             if (magiskBin.exists()) {
-                cpioArgs.append("add 0644 overlay.d/sbin/magisk64 magisk64\n")
+                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magisk64 magisk64")
             }
             if (magisk32.exists()) {
-                cpioArgs.append("add 0644 overlay.d/sbin/magisk32 magisk32\n")
+                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magisk32 magisk32")
             }
             if (stubApk.exists()) {
-                cpioArgs.append("add 0644 overlay.d/sbin/stub.apk stub.apk\n")
+                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/stub.apk stub.apk")
             }
-
-            val cpioScript = File(work, "cpio.sh")
-            cpioScript.writeText(cpioArgs.toString(), Charsets.UTF_8)
-            runProc(work, "sh", "-c", "'${mb.absolutePath}' cpio ramdisk.cpio < cpio.sh")
         }
 
         val repackOut = runProc(work, mb.absolutePath, "repack", "boot.img", output.absolutePath)
@@ -1898,13 +1895,14 @@ class NexMainActivity : Activity() {
                         }
                         return@Thread
                     }
-                    val dl = File("/sdcard/Download/nex_patched_boot.img")
+                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                    val dl = File("/sdcard/Download/nex_patched_boot_$ts.img")
                     runSu("cp -f '${patchOut.absolutePath}' '${dl.absolutePath}' && chmod 644 '${dl.absolutePath}'")
                     runOnUiThread {
                         AlertDialog.Builder(this)
                             .setTitle("修补完成")
-                            .setMessage("已输出到：\n/sdcard/Download/nex_patched_boot.img\n\n是否立即刷入当前设备 boot 分区？")
-                            .setPositiveButton("刷入 Boot") { _, _ ->
+                            .setMessage("已输出到：\n${dl.absolutePath}\n\n是否立即自动备份并刷入 boot 分区？")
+                            .setPositiveButton("备份并刷入") { _, _ ->
                                 Thread {
                                     val dev = runSu("find /dev/block/by-name -name 'boot' 2>/dev/null | head -n 1").trim()
                                     if (dev.isEmpty()) {
@@ -1912,9 +1910,18 @@ class NexMainActivity : Activity() {
                                             Toast.makeText(this, "未找到 boot 分区，请手动刷入", Toast.LENGTH_LONG).show()
                                         }
                                     } else {
+                                        val backup = "/sdcard/Download/nex_boot_backup_$ts.img"
+                                        runSu("dd if='$dev' of='$backup' bs=4096 2>&1")
                                         val r = runSu("dd if='${dl.absolutePath}' of='$dev' bs=4096 2>&1")
                                         runOnUiThread {
-                                            Toast.makeText(this, "刷入完成：\n${r.take(120)}", Toast.LENGTH_LONG).show()
+                                            AlertDialog.Builder(this)
+                                                .setTitle("刷入完成")
+                                                .setMessage("原分区已备份到：\n$backup\n\n刷入输出：\n${r.take(160)}\n\n重启后生效")
+                                                .setPositiveButton("重启") { _, _ ->
+                                                    Thread { runSu("reboot") }.start()
+                                                }
+                                                .setNegativeButton("稍后手动重启", null)
+                                                .show()
                                         }
                                     }
                                 }.start()
@@ -1975,4 +1982,4 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         mp.write_text(m, encoding="utf-8")
         break
 
-print("All YuChuan Nex fixed UI patches applied.")
+print("All YuChuan Nex release UI patches applied.")
