@@ -46,13 +46,13 @@ art = root / art_rel
 if not art.exists() or art.stat().st_size == 0:
     raise SystemExit("missing or empty icon file: " + art_rel)
 
-# 2. 修复 ic_launcher_art_outline 未解析引用
+# 2. 兜底清理已存在的 ic_launcher_art_outline
 for fp in (root / "app").rglob("*"):
     if fp.is_file() and fp.suffix in (".kt", ".xml", ".java"):
         s = fp.read_text(encoding="utf-8")
         if "ic_launcher_art_outline" in s:
             fp.write_text(s.replace("ic_launcher_art_outline", "ic_launcher_art"), encoding="utf-8")
-            print("fixed outline icon ref: " + str(fp.relative_to(root)))
+            print("fixed outline ref: " + str(fp.relative_to(root)))
 
 # 3. 基础品牌、颜色、关闭更新、强制深色
 sub("app/core/src/main/AndroidManifest.xml",
@@ -78,15 +78,14 @@ regex_sub(theme_kt,
           r"val\s+isDarkTheme\s*=\s*mode\.isDark\([^)]*\)",
           "val isDarkTheme = true")
 
-# 4. 资源映射与自适应图标三件套统一绑定 ic_launcher_art
+# 4. 资源映射与自适应图标三件套
 regex_sub("app/core/src/main/res/values/resources.xml",
           r'(<drawable\s+name="ic_launcher">)@drawable/[^<]+(</drawable>)',
           r'\g<1>@drawable/ic_launcher_art\g<2>')
 
 regex_sub("app/core/src/main/res/values/themes.xml",
-          r"@drawable/ic_magisk_padded", "@drawable/ic_launcher_art")
-regex_sub("app/core/src/main/res/values/themes.xml",
-          r"@drawable/ic_logo", "@drawable/ic_launcher_art")
+          r"@drawable/ic_(?:magisk|logo)(?:_padded)?(?:_outline)?\b",
+          "@drawable/ic_launcher_art")
 
 blank_xml = """<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
@@ -113,31 +112,26 @@ for rel in (
         p.write_text(adaptive_xml, encoding="utf-8")
         print("patched " + rel)
 
-# 5. 统一首页及 UI 里的旧图标引用
+# 5. 正确替换 Kotlin / XML 图标引用（一次性吃掉 _outline，不再产生 ic_launcher_art_outline）
+kt_icon_re = re.compile(
+    r"(?:com\.topjohnwu\.magisk\.)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
+)
 for fp in (root / "app/apk/src/main/java").rglob("*.kt"):
     s = fp.read_text(encoding="utf-8")
-    ns = s
-    for old_draw in (
-        "R.drawable.ic_logo",
-        "R.drawable.ic_magisk",
-        "R.drawable.ic_magisk_padded",
-        "com.topjohnwu.magisk.R.drawable.ic_logo",
-    ):
-        ns = ns.replace(old_draw, "R.drawable.ic_launcher_art")
+    ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
     if ns != s:
         fp.write_text(ns, encoding="utf-8")
-        print("patched icon ref: " + str(fp.relative_to(root)))
+        print("patched kt icon ref: " + str(fp.relative_to(root)))
 
+xml_icon_re = re.compile(r"@drawable/ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b")
 for fp in (root / "app/core/src/main/res").rglob("*.xml"):
     if "strings.xml" in fp.name:
         continue
     s = fp.read_text(encoding="utf-8")
-    ns = s
-    for old_draw in ("@drawable/ic_logo", "@drawable/ic_magisk_padded", "@drawable/ic_magisk"):
-        ns = ns.replace(old_draw, "@drawable/ic_launcher_art")
+    ns = xml_icon_re.sub("@drawable/ic_launcher_art", s)
     if ns != s:
         fp.write_text(ns, encoding="utf-8")
-        print("patched res icon ref: " + str(fp.relative_to(root)))
+        print("patched xml icon ref: " + str(fp.relative_to(root)))
 
 # 6. HomeScreen.kt：移除通知卡与支持/关注区，保留 AppCard
 hs = "app/apk/src/main/java/com/topjohnwu/magisk/ui/home/HomeScreen.kt"
@@ -265,4 +259,240 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-print("All YuChuan Nex branding patches applied.")
+# 10. 模块 WebUI 功能（仅存在 webroot/index.html 的模块显示入口）
+webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
+webui_kt = r'''package com.topjohnwu.magisk.ui.webui
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import java.io.File
+
+class WebUiActivity : Activity() {
+
+    private lateinit var webView: WebView
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val rawId = intent.getStringExtra("module_id") ?: run {
+            finish()
+            return
+        }
+        val moduleId = rawId.replace(Regex("[^A-Za-z0-9._-]"), "")
+        if (moduleId.isEmpty()) {
+            finish()
+            return
+        }
+
+        val srcIndex = "/data/adb/modules/$moduleId/webroot/index.html"
+        if (!fileExistsAsRoot(srcIndex)) {
+            finish()
+            return
+        }
+
+        val cacheRoot = File(cacheDir, "webui/$moduleId")
+        cacheRoot.deleteRecursively()
+        cacheRoot.mkdirs()
+        runSu("cp -rf /data/adb/modules/$moduleId/webroot/. '${cacheRoot.absolutePath}/'")
+
+        val index = File(cacheRoot, "index.html")
+        if (!index.isFile) {
+            finish()
+            return
+        }
+
+        webView = WebView(this)
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.settings.allowFileAccess = true
+        @Suppress("DEPRECATION")
+        webView.settings.allowFileAccessFromFileURLs = true
+        @Suppress("DEPRECATION")
+        webView.settings.allowUniversalAccessFromFileURLs = true
+
+        webView.addJavascriptInterface(Bridge(), "__yuchuan_bridge")
+
+        val shim = "(function(){" +
+            "function exec(cmd,opts,cb){" +
+            "if(typeof opts==='function'){cb=opts;opts={};}" +
+            "try{var out=window.__yuchuan_bridge.execSync(String(cmd));" +
+            "if(typeof cb==='function')cb(0,out,'');" +
+            "return Promise.resolve({errno:0,stdout:out,stderr:''});" +
+            "}catch(e){" +
+            "if(typeof cb==='function')cb(1,'',String(e));" +
+            "return Promise.reject(e);" +
+            "}}" +
+            "window.ksu=window.ksu||{};" +
+            "window.ksu.exec=exec;" +
+            "window.ksu.execCommand=function(c,cb){return exec(c,{},cb);};" +
+            "window.mmrl=window.mmrl||{};" +
+            "window.mmrl.exec=exec;" +
+            "})();"
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                view?.evaluateJavascript(shim, null)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                view?.evaluateJavascript(shim, null)
+            }
+        }
+
+        webView.loadUrl("file://${index.absolutePath}")
+        setContentView(webView)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun execSync(cmd: String): String = runSu(cmd)
+    }
+
+    private fun fileExistsAsRoot(path: String): Boolean {
+        return runSu("test -f '$path' && echo YES").trim() == "YES"
+    }
+
+    private fun runSu(cmd: String): String {
+        return try {
+            val proc = ProcessBuilder("su", "-c", cmd)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            proc.waitFor()
+            out
+        } catch (e: Exception) {
+            e.message ?: ""
+        }
+    }
+}
+'''
+write_file_path = root / webui_kt_rel
+write_file_path.parent.mkdir(parents=True, exist_ok=True)
+write_file_path.write_text(webui_kt, encoding="utf-8")
+print("created WebUiActivity.kt")
+
+manifest_path = root / "app/core/src/main/AndroidManifest.xml"
+if manifest_path.exists():
+    m = manifest_path.read_text(encoding="utf-8")
+    if "com.topjohnwu.magisk.ui.webui.WebUiActivity" not in m:
+        act = '''
+        <activity
+            android:name="com.topjohnwu.magisk.ui.webui.WebUiActivity"
+            android:exported="false"
+            android:label="WebUI" />
+'''
+        if "</application>" in m:
+            m = m.replace("</application>", act + "    </application>", 1)
+            manifest_path.write_text(m, encoding="utf-8")
+            print("registered WebUiActivity")
+
+mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
+mod_path = root / mod_screen_rel
+if mod_path.exists():
+    ms_txt = mod_path.read_text(encoding="utf-8")
+    if "YuChuanWebUiButton" not in ms_txt:
+        helper = '''
+@androidx.compose.runtime.Composable
+private fun YuChuanWebUiButton(moduleId: String?) {
+    if (moduleId == null) return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val hasWebUiState = androidx.compose.runtime.remember(moduleId) {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    androidx.compose.runtime.LaunchedEffect(moduleId) {
+        val id = moduleId.replace(Regex("[^A-Za-z0-9._-]"), "")
+        if (id.isNotEmpty()) {
+            val ok = try {
+                val p = ProcessBuilder("su", "-c", "test -f /data/adb/modules/$id/webroot/index.html && echo YES")
+                    .redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().use { it.readText() }
+                p.waitFor()
+                out.trim() == "YES"
+            } catch (_: Exception) {
+                false
+            }
+            hasWebUiState.value = ok
+        }
+    }
+    if (hasWebUiState.value) {
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { c ->
+                android.widget.Button(c).apply {
+                    text = "WebUI"
+                    setOnClickListener {
+                        val intent = android.content.Intent(
+                            ctx,
+                            com.topjohnwu.magisk.ui.webui.WebUiActivity::class.java
+                        ).putExtra("module_id", moduleId)
+                        ctx.startActivity(intent)
+                    }
+                }
+            }
+        )
+    }
+}
+'''
+        injected = False
+        call_m = re.search(r"(?m)^([ \t]*)(ModuleCard|ModuleItem)\s*\(", ms_txt)
+        if call_m and not ms_txt[call_m.start():call_m.start()+40].lstrip().startswith("fun "):
+            indent = call_m.group(1)
+            start = call_m.start()
+            open_idx = ms_txt.find("(", call_m.start())
+            depth = 0
+            close_idx = None
+            for idx in range(open_idx, len(ms_txt)):
+                if ms_txt[idx] == "(":
+                    depth += 1
+                elif ms_txt[idx] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = idx + 1
+                        break
+            if close_idx:
+                call_text = ms_txt[start:close_idx]
+                args_text = ms_txt[open_idx+1:close_idx-1]
+                var_name = None
+                nm = re.search(r"\bmodule\s*=\s*([A-Za-z_]\w*)", args_text)
+                if nm:
+                    var_name = nm.group(1)
+                else:
+                    fm = re.match(r"\s*([A-Za-z_]\w*)", args_text)
+                    if fm:
+                        var_name = fm.group(1)
+                if not var_name:
+                    for cand in ("module", "localModule", "item", "m", "it"):
+                        if re.search(rf"\b{cand}\.id\b", ms_txt):
+                            var_name = cand
+                            break
+                if var_name:
+                    wrapped = (
+                        f"{indent}androidx.compose.foundation.layout.Column {{\n"
+                        f"{indent}    YuChuanWebUiButton({var_name}.id)\n"
+                        f"{indent}    {call_text.lstrip()}\n"
+                        f"{indent}}}"
+                    )
+                    ms_txt = ms_txt[:start] + wrapped + ms_txt[close_idx:]
+                    injected = True
+        if injected:
+            ms_txt = ms_txt.rstrip() + "\n\n" + helper + "\n"
+            mod_path.write_text(ms_txt, encoding="utf-8")
+            print(f"patched WebUI button in {mod_screen_rel}")
+        else:
+            print(f"WARNING: WebUI button anchor not found in {mod_screen_rel}")
+
+print("All YuChuan Nex patches applied.")
