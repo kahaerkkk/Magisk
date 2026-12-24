@@ -308,36 +308,21 @@ wp = root / webui_kt_rel
 wp.parent.mkdir(parents=True, exist_ok=True)
 wp.write_text(webui_kt, encoding="utf-8")
 
-# 8. 从 Manifest 找原版启动 Activity，改成我们的 KSU 风格主面板
-manifest_rel = "app/core/src/main/AndroidManifest.xml"
-manifest_path = root / manifest_rel
-orig_activity = "com.topjohnwu.magisk.ui.MainActivity"
+# 8. 安全修改 Manifest：把旧 LAUNCHER 类别改成 DEFAULT（不跨标签删代码），再注册新主界面
+for rel in ("app/core/src/main/AndroidManifest.xml", "app/apk/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if mp.exists():
+        m = mp.read_text(encoding="utf-8")
+        m2 = re.sub(
+            r'<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*/>',
+            '<category android:name="android.intent.category.DEFAULT" />',
+            m,
+        )
+        if m2 != m:
+            mp.write_text(m2, encoding="utf-8")
+            print("demoted old launcher category in " + rel)
 
-if manifest_path.exists():
-    m = manifest_path.read_text(encoding="utf-8")
-    act_re = re.compile(r"<activity\b[^>]*android:name=\"([^\"]+)\"[^>]*>[\s\S]*?</activity>")
-    for match in act_re.finditer(m):
-        block = match.group(0)
-        if "android.intent.action.MAIN" in block and "android.intent.category.LAUNCHER" in block:
-            raw_name = match.group(1)
-            if raw_name.startswith("."):
-                orig_activity = "com.topjohnwu.magisk" + raw_name
-            elif not raw_name.startswith("com."):
-                orig_activity = "com.topjohnwu.magisk." + raw_name
-            else:
-                orig_activity = raw_name
-            # 去掉原 activity 的 LAUNCHER intent-filter
-            cleaned = re.sub(
-                r"<intent-filter>[\s\S]*?android\.intent\.action\.MAIN[\s\S]*?android\.intent\.category\.LAUNCHER[\s\S]*?</intent-filter>",
-                "",
-                block,
-                count=1,
-            )
-            m = m.replace(block, cleaned, 1)
-            break
-
-    if "com.topjohnwu.magisk.ui.yuchuan.YuChuanMainActivity" not in m and "</application>" in m:
-        launcher_activity = '''
+launcher_activity = '''
         <activity
             android:name="com.topjohnwu.magisk.ui.yuchuan.YuChuanMainActivity"
             android:exported="true"
@@ -349,9 +334,16 @@ if manifest_path.exists():
             </intent-filter>
         </activity>
 '''
-        m = m.replace("</application>", launcher_activity + "    </application>", 1)
-    manifest_path.write_text(m, encoding="utf-8")
-    print("manifest updated, original activity: " + orig_activity)
+for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidManifest.xml"):
+    mp = root / rel
+    if mp.exists():
+        m = mp.read_text(encoding="utf-8")
+        if "</application>" in m:
+            if "com.topjohnwu.magisk.ui.yuchuan.YuChuanMainActivity" not in m:
+                m = m.replace("</application>", launcher_activity + "    </application>", 1)
+                mp.write_text(m, encoding="utf-8")
+                print("registered YuChuanMainActivity in " + rel)
+            break
 
 # 9. 写入 KSU 风格纯原生面板 YuChuanMainActivity.kt
 main_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/yuchuan/YuChuanMainActivity.kt"
@@ -368,10 +360,8 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -381,7 +371,7 @@ import java.io.File
 
 class YuChuanMainActivity : Activity() {
 
-    private val originalActivity = "__ORIGINAL_ACTIVITY__"
+    private val originalActivity = "com.topjohnwu.magisk.ui.MainActivity"
     private var currentTab = 0
     private var contentBox: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
@@ -579,7 +569,6 @@ class YuChuanMainActivity : Activity() {
         val verName = pkgInfo?.versionName ?: "31100"
         val verCode = if (android.os.Build.VERSION.SDK_INT >= 28) pkgInfo?.longVersionCode ?: 31100L else 31100L
 
-        // 状态大卡片
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -611,7 +600,6 @@ class YuChuanMainActivity : Activity() {
         })
         parent.addView(statusCard)
 
-        // 信息卡
         val infoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -627,7 +615,6 @@ class YuChuanMainActivity : Activity() {
         addInfoRow(infoCard, "◎", "系统指纹", android.os.Build.FINGERPRINT ?: "-")
         parent.addView(infoCard)
 
-        // 状态卡
         val secCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -653,7 +640,6 @@ class YuChuanMainActivity : Activity() {
         addInfoRow(secCard, "≡", "Seccomp 状态", seccomp)
         parent.addView(secCard)
 
-        // 保留原版入口（Boot修补/安装/Zygisk等）
         val origCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -1086,8 +1072,6 @@ class YuChuanMainActivity : Activity() {
         parent.addView(row)
     }
 
-    // ===== 数据与 Root 操作 =====
-
     private fun runSu(cmd: String): String {
         return try {
             val proc = ProcessBuilder("su", "-c", cmd)
@@ -1265,7 +1249,6 @@ class YuChuanMainActivity : Activity() {
     }
 }
 '''
-main_kt = main_kt.replace("__ORIGINAL_ACTIVITY__", orig_activity)
 mp = root / main_kt_rel
 mp.parent.mkdir(parents=True, exist_ok=True)
 mp.write_text(main_kt, encoding="utf-8")
