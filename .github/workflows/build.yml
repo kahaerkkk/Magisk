@@ -40,11 +40,7 @@ jobs:
               exit 0
               ;;
             *)
-              if [ "$#" -gt 0 ]; then
-                shift
-                exec "$@"
-              fi
-              exit 0
+              exec "$@"
               ;;
           esac
           EOF
