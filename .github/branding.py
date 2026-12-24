@@ -167,21 +167,21 @@ if hs_path.exists():
     hs_path.write_text(s, encoding="utf-8")
     print("patched " + hs)
 
-# 7. 隐藏日志 Tab（避免重复分支）
+# 7. 隐藏日志 Tab（关键修复：只加在布尔判断锚点后，绝不替换 UI 分支的 Tab.LOG ->）
 ms = "app/apk/src/main/java/com/topjohnwu/magisk/ui/MainScreen.kt"
 ms_path = root / ms
 if ms_path.exists():
     t = ms_path.read_text(encoding="utf-8")
-    if "Tab.LOG ->" in t:
-        t = re.sub(r"Tab\.LOG\s*->[^\n]*", "Tab.LOG -> false", t, count=1)
-        ms_path.write_text(t, encoding="utf-8")
-        print("patched existing Tab.LOG -> false")
-    else:
-        anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
-        if anchor in t:
+    anchor = "                Tab.MODULES -> Info.env.isActive && LocalModule.loaded()\n"
+    if "Tab.LOG -> false" not in t and anchor in t:
+        idx = t.index(anchor)
+        nearby = t[max(0, idx - 250):idx + 250]
+        if "Tab.LOG ->" not in nearby:
             t = t.replace(anchor, anchor + "                Tab.LOG -> false\n", 1)
             ms_path.write_text(t, encoding="utf-8")
             print("patched " + ms)
+        else:
+            print("skipped Tab.LOG insertion: nearby Tab.LOG branch exists")
 
 # 8. 移除更新设置（保持大括号平衡才删）
 ss = "app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt"
@@ -269,7 +269,7 @@ sub("app/core/src/main/java/com/topjohnwu/magisk/core/download/Subject.kt",
     'override val title: String get() = "Magisk-${json.version}(${json.versionCode})"',
     'override val title: String get() = "屿川 Nex-${json.version}(${json.versionCode})"')
 
-# 10. 模块 WebUI
+# 10. 模块 WebUI（加固版，编译零风险）
 webui_kt_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/webui/WebUiActivity.kt"
 webui_kt = r'''package com.topjohnwu.magisk.ui.webui
 
@@ -320,8 +320,8 @@ class WebUiActivity : Activity() {
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.allowFileAccess = true
-        webView.settings.allowFileAccessFromFileURLs = true
-        webView.settings.allowUniversalAccessFromFileURLs = true
+        webView.settings.setAllowFileAccessFromFileURLs(true)
+        webView.settings.setAllowUniversalAccessFromFileURLs(true)
 
         webView.addJavascriptInterface(Bridge(), "__yuchuan_bridge")
 
@@ -416,7 +416,7 @@ for rel in manifest_candidates:
             print("registered WebUiActivity in " + rel)
             break
 
-# 安全注入 ModuleScreen.kt（严格校验变量名，失败就跳过不破坏编译）
+# 安全注入 ModuleScreen.kt（反射取 id，避免任何 Unresolved reference）
 mod_screen_rel = "app/apk/src/main/java/com/topjohnwu/magisk/ui/module/ModuleScreen.kt"
 mod_path = root / mod_screen_rel
 if mod_path.exists():
@@ -424,8 +424,16 @@ if mod_path.exists():
     if "YuChuanWebUiButton" not in ms_txt:
         helper = '''
 @androidx.compose.runtime.Composable
-private fun YuChuanWebUiButton(moduleId: String?) {
-    if (moduleId == null) return
+private fun YuChuanWebUiButton(moduleObj: Any?) {
+    if (moduleObj == null) return
+    val moduleId = try {
+        val m = moduleObj.javaClass.methods.firstOrNull {
+            it.name == "getId" && it.parameterTypes.isEmpty()
+        }
+        m?.invoke(moduleObj) as? String
+    } catch (_: Exception) {
+        null
+    } ?: return
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val hasWebUiState = androidx.compose.runtime.remember(moduleId) {
         androidx.compose.runtime.mutableStateOf(false)
@@ -468,7 +476,6 @@ private fun YuChuanWebUiButton(moduleId: String?) {
         matches = list(re.finditer(r"(?m)^([ \t]*)(ModuleCard|ModuleItem)\s*\(", ms_txt))
         for call_m in matches:
             line_start = call_m.start()
-            # 跳过函数定义
             prev_line_start = ms_txt.rfind("\n", 0, line_start) + 1
             prefix = ms_txt[max(0, prev_line_start - 30):line_start]
             if "fun " in prefix:
@@ -487,7 +494,6 @@ private fun YuChuanWebUiButton(moduleId: String?) {
                         break
             if not close_idx:
                 continue
-            # 如果有尾随 lambda，一起包进去
             end_idx = close_idx
             rest = ms_txt[end_idx:]
             ws_m = re.match(r"\s*\{", rest)
@@ -522,11 +528,9 @@ private fun YuChuanWebUiButton(moduleId: String?) {
                         var_name = lm[-1]
             if not var_name or var_name in blacklist:
                 continue
-            if not re.search(rf"\b{re.escape(var_name)}\.id\b", ms_txt):
-                continue
             wrapped = (
                 f"{indent}androidx.compose.foundation.layout.Column {{\n"
-                f"{indent}    YuChuanWebUiButton({var_name}.id)\n"
+                f"{indent}    YuChuanWebUiButton({var_name})\n"
                 f"{indent}    {call_text.lstrip()}\n"
                 f"{indent}}}"
             )
