@@ -78,10 +78,10 @@ sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
 sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
     "val isDarkTheme = mode.isDark(isDark)", "val isDarkTheme = true")
 
-# 4. 资源映射与自适应图标三件套
+# 4. 资源映射与图标统一入口（不走 adaptive-icon，避免 OEM 桌面重绘裁切）
 sub("app/core/src/main/res/values/resources.xml",
     '<drawable name="ic_launcher">@drawable/ic_logo</drawable>',
-    '<drawable name="ic_launcher">@drawable/ic_launcher_art</drawable>')
+    '<drawable name="ic_launcher">@drawable/ic_launcher_art_inset</drawable>')
 
 sub("app/core/src/main/res/values/themes.xml",
     '@drawable/ic_magisk_padded', '@drawable/ic_launcher_art')
@@ -94,27 +94,24 @@ blank = '''<?xml version="1.0" encoding="utf-8"?>
 '''
 (root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank, encoding="utf-8")
 
-inset = '''<?xml version="1.0" encoding="utf-8"?>
+# 唯一图标资源：原图四周留白 30dp 居中，遮罩无论怎么裁都吃不到画面
+icon_drawable = '''<?xml version="1.0" encoding="utf-8"?>
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/ic_launcher_art"
     android:inset="30dp" />
 '''
-(root / "app/core/src/main/res/drawable/ic_launcher_art_inset.xml").write_text(inset, encoding="utf-8")
+(root / "app/core/src/main/res/drawable/ic_launcher_art_inset.xml").write_text(icon_drawable, encoding="utf-8")
 
-launcher = '''<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_art_inset" />
-    <monochrome android:drawable="@drawable/ic_launcher_art_inset" />
-</adaptive-icon>
-'''
+# 所有同名入口一律写成普通 inset drawable（根元素不是 adaptive-icon）
 for rel in (
     "app/core/src/main/res/drawable-v26/ic_launcher.xml",
     "app/core/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+    "app/core/src/main/res/mipmap-anydpi/ic_launcher.xml",
+    "app/core/src/main/res/mipmap/ic_launcher.xml",
 ):
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(launcher, encoding="utf-8")
+    p.write_text(icon_drawable, encoding="utf-8")
 
 # 5. 替换旧图标引用
 kt_icon_re = re.compile(
@@ -2056,6 +2053,9 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         '<category android:name="android.intent.category.DEFAULT" />',
         m,
     )
+    m2 = re.sub(r'android:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', m2)
+    m2 = re.sub(r'(<application\b(?![^>]*android:icon=)[^>]*?)>',
+                r'\1 android:icon="@mipmap/ic_launcher">', m2, count=1)
     if m2 != m:
         mp.write_text(m2, encoding="utf-8")
 
@@ -2064,6 +2064,7 @@ launcher_activity = '''
             android:name="com.yuchuan.nex.NexMainActivity"
             android:exported="true"
             android:label="屿川 Nex"
+            android:icon="@mipmap/ic_launcher"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
