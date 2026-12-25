@@ -2687,7 +2687,8 @@ class NexMainActivity : Activity() {
             return "无法写出官方修补脚本"
         }
 
-        // lib/<abi>/lib*.so 还原成官方脚本期望的文件名
+        // app 私有目录是 noexec 挂载，复制二进制过来 chmod 755 仍会 Permission denied。
+        // APK 的 lib/<abi>/lib*.so 位于 /data/app（可执行分区），用符号链接还原官方文件名。
         val bins = arrayOf(
             "libmagiskboot.so" to "magiskboot",
             "libmagiskinit.so" to "magiskinit",
@@ -2701,23 +2702,30 @@ class NexMainActivity : Activity() {
         )
         for ((so, name) in bins) {
             val f = File(nativeDir, so)
-            if (f.exists() && f.length() > 0L) {
-                val dst = File(work, name)
+            if (!f.exists() || f.length() <= 0L) continue
+            val dst = File(work, name)
+            if (dst.exists()) dst.delete()
+            val linked = try {
+                android.system.Os.symlink(f.absolutePath, dst.absolutePath)
+                true
+            } catch (e: Exception) {
+                false
+            }
+            if (!linked) {
                 f.copyTo(dst, overwrite = true)
                 dst.setExecutable(true, false)
             }
         }
-        // 兼容新旧两代官方脚本的二进制命名
+        // 兼容新旧两代官方脚本的二进制命名（符号链接互备）
         val mag = File(work, "magisk")
         val mag64 = File(work, "magisk64")
-        if (mag.exists() && !mag64.exists()) {
-            mag.copyTo(mag64, overwrite = true)
-            mag64.setExecutable(true, false)
+        if (!mag.exists() && mag64.exists()) {
+            try { android.system.Os.symlink(mag64.absolutePath, mag.absolutePath) } catch (e: Exception) {}
         }
-        if (mag64.exists() && !mag.exists()) {
-            mag64.copyTo(mag, overwrite = true)
-            mag.setExecutable(true, false)
+        if (!mag64.exists() && mag.exists()) {
+            try { android.system.Os.symlink(mag.absolutePath, mag64.absolutePath) } catch (e: Exception) {}
         }
+
         val missing = ArrayList<String>()
         for (need in arrayOf("magiskboot", "magiskinit", "magisk")) {
             if (!File(work, need).exists()) missing.add(need)
@@ -2725,13 +2733,22 @@ class NexMainActivity : Activity() {
         if (missing.isNotEmpty()) {
             return "缺少官方修补所需核心：${missing.joinToString(", ")}\n（APK 的 lib/<abi>/ 下应有对应 lib*.so）"
         }
-        (work.listFiles() ?: emptyArray()).forEach { f -> f.setExecutable(true, false) }
 
-        val cmd = "BOOTMODE=true KEEPVERITY=true KEEPFORCEENCRYPT=true " +
-            "MAGISKBIN='${work.absolutePath}' " +
-            "sh '${File(work, "boot_patch.sh").absolutePath}' '${bootCopy.absolutePath}' 2>&1"
-        val log = runProc(work, "sh", "-c", cmd)
-        val newBoot = File(work, "new-boot.img")
+        val env = "BOOTMODE=true KEEPVERITY=true KEEPFORCEENCRYPT=true "
+        var log = runProc(work, "sh", "-c",
+            env + "MAGISKBIN='${work.absolutePath}' sh '${File(work, "boot_patch.sh").absolutePath}' '${bootCopy.absolutePath}' 2>&1")
+        var newBoot = File(work, "new-boot.img")
+
+        // 降级：若 app 私有目录执行被 SELinux/noexec 拒，改在 /data/local/tmp 用 root shell 跑
+        if ((!newBoot.exists() || newBoot.length() < 1024L) && log.contains("Permission denied")) {
+            val tmp = "/data/local/tmp/nex_boot_patch"
+            val prep = runSu("rm -rf '$tmp' && mkdir -p '$tmp' && cp -r '${work.absolutePath}/.' '$tmp/' && chmod -R 755 '$tmp' 2>&1")
+            val log2 = runSu("cd '$tmp' && " + env + "MAGISKBIN='$tmp' sh boot_patch.sh boot.img 2>&1")
+            newBoot = File(work, "new-boot.img")
+            runSu("cp -f '$tmp/new-boot.img' '${newBoot.absolutePath}' 2>/dev/null && chmod 644 '${newBoot.absolutePath}'")
+            log = log + "\n--- root 路径 ---\n" + prep + "\n" + log2
+        }
+
         if (!newBoot.exists() || newBoot.length() < 1024L) {
             return "官方修补未生成有效镜像：\n${log.take(1400)}"
         }
