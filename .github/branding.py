@@ -94,11 +94,18 @@ blank = '''<?xml version="1.0" encoding="utf-8"?>
 '''
 (root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank, encoding="utf-8")
 
+inset = '''<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_art"
+    android:inset="21dp" />
+'''
+(root / "app/core/src/main/res/drawable/ic_launcher_art_inset.xml").write_text(inset, encoding="utf-8")
+
 launcher = '''<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_art" />
-    <foreground android:drawable="@drawable/ic_launcher_art" />
-    <monochrome android:drawable="@drawable/ic_launcher_art" />
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_art_inset" />
+    <monochrome android:drawable="@drawable/ic_launcher_art_inset" />
 </adaptive-icon>
 '''
 for rel in (
@@ -106,9 +113,8 @@ for rel in (
     "app/core/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
 ):
     p = root / rel
-    if rel.startswith("app/core/src/main/res/drawable-v26") or p.parent.exists():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(launcher, encoding="utf-8")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(launcher, encoding="utf-8")
 
 # 5. 替换旧图标引用
 kt_icon_re = re.compile(
