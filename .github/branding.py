@@ -2047,64 +2047,58 @@ class NexMainActivity : Activity() {
         val bootCopy = File(work, "boot.img")
         input.copyTo(bootCopy, overwrite = true)
 
-        val mb = File(work, "magiskboot")
-        if (!copyIfExists(File(nativeDir, "libmagiskboot.so"), mb)) {
-            val fallback = File("/data/adb/magisk/magiskboot")
-            if (!copyIfExists(fallback, mb)) {
-                return "未找到内置 magiskboot 核心"
+        fun copyAsset(name: String, dst: File): Boolean = try {
+            assets.open(name).use { inp ->
+                FileOutputStream(dst).use { out -> inp.copyTo(out) }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+
+        // 官方修补脚本与工具函数（fork 自带，与 native 库版本天然匹配）
+        val script = File(work, "boot_patch.sh")
+        if (!copyAsset("boot_patch.sh", script)) {
+            return "APK 缺少官方 boot_patch.sh，无法修补"
+        }
+        copyAsset("util_functions.sh", File(work, "util_functions.sh"))
+        copyAsset("addon.d.sh", File(work, "addon.d.sh"))
+
+        // lib*.so 还原成官方脚本期望的文件名
+        val bins = mapOf(
+            "libmagiskboot.so" to "magiskboot",
+            "libmagiskinit.so" to "magiskinit",
+            "libmagisk64.so" to "magisk64",
+            "libmagisk32.so" to "magisk32",
+            "libmagiskpolicy.so" to "magiskpolicy",
+            "libstub.so" to "stub.apk"
+        )
+        for ((so, name) in bins) {
+            val src = File(nativeDir, so)
+            if (src.exists() && src.length() > 0L) {
+                val dst = File(work, name)
+                src.copyTo(dst, overwrite = true)
+                dst.setExecutable(true, false)
+            }
+        }
+        val stubFile = File(work, "stub.apk")
+        if (!stubFile.exists()) copyAsset("stub.apk", stubFile)
+        if (!File(work, "magiskboot").exists() || !File(work, "magisk64").exists()) {
+            return "缺少 magiskboot / magiskinit / magisk64 核心，无法修补"
+        }
+        (work.listFiles() ?: emptyArray()).forEach { f ->
+            if (f.name.endsWith(".sh") || f.name == "magiskboot" ||
+                f.name == "magiskinit" || f.name == "magisk64" || f.name == "magisk32") {
+                f.setExecutable(true, false)
             }
         }
 
-        val unpackOut = runProc(work, mb.absolutePath, "unpack", "boot.img")
-        val ramdisk = File(work, "ramdisk.cpio")
-        val hasRamdisk = ramdisk.exists() && ramdisk.length() > 0L
-
-        val magiskInit = File(work, "magiskinit")
-        val magiskPolicy = File(work, "magiskpolicy")
-        val magiskBin = File(work, "magisk64")
-        val magisk32 = File(work, "magisk32")
-        val stubApk = File(work, "stub.apk")
-
-        copyIfExists(File(nativeDir, "libmagiskinit.so"), magiskInit)
-        copyIfExists(File(nativeDir, "libmagiskpolicy.so"), magiskPolicy)
-        if (!copyIfExists(File(nativeDir, "libmagisk64.so"), magiskBin)) {
-            copyIfExists(File(nativeDir, "libmagisk.so"), magiskBin)
-        }
-        copyIfExists(File(nativeDir, "libmagisk32.so"), magisk32)
-        if (!copyIfExists(File(nativeDir, "libstub.so"), stubApk)) {
-            try {
-                assets.open("stub.apk").use { inp ->
-                    FileOutputStream(stubApk).use { out -> inp.copyTo(out) }
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!hasRamdisk || !magiskInit.exists() || !magiskBin.exists()) {
-            return "该镜像无可用 ramdisk 或缺少 magiskinit / magisk64 核心，简化修补不适用，请用官方修补方案"
-        }
-
-        if (hasRamdisk && magiskInit.exists()) {
-            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "mkdir 0755 overlay.d")
-            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "mkdir 0755 overlay.d/sbin")
-            runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0755 init magiskinit")
-            if (magiskPolicy.exists()) {
-                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magiskpolicy magiskpolicy")
-            }
-            if (magiskBin.exists()) {
-                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magisk64 magisk64")
-            }
-            if (magisk32.exists()) {
-                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/magisk32 magisk32")
-            }
-            if (stubApk.exists()) {
-                runProc(work, mb.absolutePath, "cpio", "ramdisk.cpio", "add 0644 overlay.d/sbin/stub.apk stub.apk")
-            }
-        }
-
-        val repackOut = runProc(work, mb.absolutePath, "repack", "boot.img", output.absolutePath)
+        val cmd = "BOOTMODE=true KEEPVERITY=true KEEPFORCEENCRYPT=true " +
+            "MAGISKBIN='${work.absolutePath}' " +
+            "sh '${script.absolutePath}' '${bootCopy.absolutePath}' '${output.absolutePath}' 2>&1"
+        val log = runProc(work, "sh", "-c", cmd)
         if (!output.exists() || output.length() < 1024L) {
-            return "修补未生成有效 Boot：\n$unpackOut\n$repackOut"
+            return "官方修补未生成有效镜像：\n${log.take(1400)}"
         }
         return "修补成功"
     }
