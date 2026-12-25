@@ -64,6 +64,29 @@ jobs:
       - name: Stop gradle daemon
         run: ./app/gradlew --stop
 
+      - name: Sign release APK with fixed key
+        shell: bash
+        run: |
+          set -e
+          APK=$(find out -maxdepth 2 -name 'app-release.apk' | head -n 1)
+          if [ -z "$APK" ]; then echo "app-release.apk not found in out/"; exit 1; fi
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$BT" ]; then echo "Android build-tools not found"; exit 1; fi
+          TMP=$(mktemp -d)
+          "$BT/zipalign" -f -p 4 "$APK" "$TMP/aligned.apk"
+          "$BT/apksigner" sign \
+            --ks .github/signing/nex.jks \
+            --ks-key-alias nex \
+            --ks-pass pass:yuchuannex \
+            --key-pass pass:yuchuannex \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$TMP/signed.apk" "$TMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs "$TMP/signed.apk"
+          cp -f "$TMP/signed.apk" "$APK"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
