@@ -449,6 +449,23 @@ class NexMainActivity : Activity() {
             "红色" -> Color.parseColor("#E5534B")
             else -> Color.parseColor("#3D7BFF")
         }
+        when (uiStyle) {
+            "KernelSU 风格" -> {
+                bgMain = Color.parseColor("#0C1117")
+                cardBg = Color.parseColor("#141B24")
+                cardBg2 = Color.parseColor("#1B2430")
+            }
+            "极简" -> {
+                bgMain = Color.parseColor("#000000")
+                cardBg = Color.parseColor("#101010")
+                cardBg2 = Color.parseColor("#181818")
+            }
+            else -> {
+                bgMain = Color.parseColor("#0B0D10")
+                cardBg = Color.parseColor("#17191E")
+                cardBg2 = Color.parseColor("#1E2127")
+            }
+        }
         WebView.setWebContentsDebuggingEnabled(webViewDebug)
     }
 
@@ -483,7 +500,7 @@ class NexMainActivity : Activity() {
 
         contentBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), if (rootActive) dp(118) else dp(36))
+            setPadding(dp(16), dp(18), dp(16), dp(118))
         }
         scroll.addView(contentBox)
         rootFrame.addView(scroll)
@@ -531,7 +548,7 @@ class NexMainActivity : Activity() {
             suLoaded = false
             cachedModules = emptyList()
             modulesLoading = false
-            contentBox?.setPadding(dp(16), dp(18), dp(16), if (rootActive) dp(118) else dp(36))
+            contentBox?.setPadding(dp(16), dp(18), dp(16), dp(118))
             rebuildBottomBar()
             if (!rootActive) {
                 switchTab(0)
@@ -546,12 +563,31 @@ class NexMainActivity : Activity() {
     private fun rebuildBottomBar() {
         val bar = bottomBar ?: return
         bar.removeAllViews()
+        bar.visibility = View.VISIBLE
         if (!rootActive) {
-            bar.visibility = View.GONE
             fab?.visibility = View.GONE
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                background = rounded(Color.parseColor("#253C6E"), 22)
+                setOnClickListener { switchTab(0) }
+            }
+            item.addView(TextView(this).apply {
+                text = "⌂"
+                textSize = 18f
+                setTextColor(blueLight)
+                gravity = Gravity.CENTER
+            })
+            item.addView(TextView(this).apply {
+                text = "主页"
+                textSize = 11f
+                setTextColor(blueLight)
+                gravity = Gravity.CENTER
+            })
+            bar.addView(item)
             return
         }
-        bar.visibility = View.VISIBLE
         val titles = arrayOf("主页", "超级用户", "模块", "设置")
         val icons = arrayOf("⌂", "#", "◈", "⚙")
         for (i in titles.indices) {
@@ -685,7 +721,7 @@ class NexMainActivity : Activity() {
             setTextColor(textMain)
             setPadding(dp(12), dp(6), dp(4), dp(6))
             setOnClickListener { v: View ->
-                if (rootActive) showRebootMenu(v) else Toast.makeText(this, "未修补 Boot，暂无重启控制", Toast.LENGTH_SHORT).show()
+                if (rootActive) showRebootMenu(v) else Toast.makeText(this@NexMainActivity, "未修补 Boot，暂无重启控制", Toast.LENGTH_SHORT).show()
             }
         }
         topRow.addView(powerBtn)
@@ -1304,9 +1340,10 @@ class NexMainActivity : Activity() {
             saveBool("checkModuleUpdates", it)
             Thread {
                 val data = loadModulesData()
+                val srcs = if (it) countUpdateSources() else 0
                 runOnUiThread {
                     cachedModules = data
-                    Toast.makeText(this, "已${if (it) "开启" else "关闭"}模块更新检查", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, if (it) "已开启，检测到 $srcs 个模块提供更新源" else "已关闭模块更新检查", Toast.LENGTH_SHORT).show()
                     if (currentTab == 2) refreshModuleListOnly()
                 }
             }.start()
@@ -1326,7 +1363,8 @@ class NexMainActivity : Activity() {
             showChoiceDialog("界面风格", arrayOf("Material", "KernelSU 风格", "极简"), uiStyle) { picked ->
                 uiStyle = picked
                 saveStr("uiStyle", picked)
-                switchTab(3)
+                loadSettings()
+                recreate()
             }
         }
         addClickRow(group1, "◐", "主题设置", "当前强调色：$accentColor", "›") {
@@ -1341,6 +1379,9 @@ class NexMainActivity : Activity() {
             showChoiceDialog("App Profile 模板", arrayOf("默认模板", "隐藏 Root 模板", "游戏兼容模板", "自定义模板"), appProfile) { picked ->
                 appProfile = picked
                 saveStr("appProfile", picked)
+                defaultUnmount = picked != "隐藏 Root 模板"
+                saveBool("defaultUnmount", defaultUnmount)
+                applyConfValue("app_profile", picked)
                 switchTab(3)
             }
         }
@@ -1358,37 +1399,49 @@ class NexMainActivity : Activity() {
         addValueRow(group2, "✓", "传统 SU 命令支持", "允许通过 /system/bin/su 获取 Root 权限", if (legacySu) "启用（默认）" else "已禁用") {
             legacySu = !legacySu
             saveBool("legacySu", legacySu)
-            Thread { runSu("test -e /system/bin/su && echo ok || true") }.start()
+            applyConfSwitch("legacy_su", legacySu)
+            Thread {
+                val p = runSu("command -v su || ls /system/bin/su 2>/dev/null").trim()
+                runOnUiThread {
+                    Toast.makeText(this, if (p.isNotEmpty()) "当前 su：$p" else "未检测到 /system/bin/su", Toast.LENGTH_SHORT).show()
+                }
+            }.start()
             switchTab(3)
         }
         addSwitchRow(group2, "⊘", "卸载模块（内核级）", "在内核给需要的应用卸载模块", unmountModule) {
             unmountModule = it
             saveBool("unmountModule", it)
-            Thread { runSu("setprop yuchuan.unmount_module ${if (it) 1 else 0} 2>/dev/null") }.start()
+            applyConfSwitch("unmount_module", it)
         }
         addSwitchRow(group2, "✓", "隐藏 SELinux 修改", "阻止应用检测 SELinux 修改", hideSelinux) {
             hideSelinux = it
             saveBool("hideSelinux", it)
-            Thread { runSu("setprop yuchuan.hide_selinux ${if (it) 1 else 0} 2>/dev/null") }.start()
+            applyConfSwitch("hide_selinux", it)
         }
         addSwitchRow(group2, "≡", "SU 日志", "将 Root 相关事件记录到 SU 日志文件中", suLog) {
             suLog = it
             saveBool("suLog", it)
-            Thread { runSu("setprop yuchuan.su_log ${if (it) 1 else 0} 2>/dev/null") }.start()
+            applyConfSwitch("su_log", it)
         }
         addSwitchRow(group2, "ADB", "ADB Root", "以 Root 权限运行 adbd 守护进程", adbRoot) {
             adbRoot = it
             saveBool("adbRoot", it)
-            Thread { runSu("setprop service.adb.root ${if (it) 1 else 0} 2>/dev/null") }.start()
+            Thread {
+                val r = runSu("setprop service.adb.root ${if (it) 1 else 0} 2>/dev/null; getprop service.adb.root").trim()
+                runOnUiThread {
+                    Toast.makeText(this, if (r.isNotEmpty()) "service.adb.root=$r" else "设置失败（需 Root 权限）", Toast.LENGTH_SHORT).show()
+                }
+            }.start()
         }
         addSwitchRow(group2, "✓", "限制 Shell 仅可通过 ADB 获取 Root", "授权 Shell 后的额外检查，防止应用提权到 shell 后进一步获取 Root", restrictShell) {
             restrictShell = it
             saveBool("restrictShell", it)
-            Thread { runSu("setprop yuchuan.restrict_shell ${if (it) 1 else 0} 2>/dev/null") }.start()
+            applyConfSwitch("restrict_shell", it)
         }
         addSwitchRow(group2, "↻", "使用软重启代替重启", "安装、更新或开关模块时使用软重启代替完整重启", softReboot) {
             softReboot = it
             saveBool("softReboot", it)
+            applyConfSwitch("soft_reboot", it)
         }
         parent.addView(group2)
 
@@ -1404,12 +1457,13 @@ class NexMainActivity : Activity() {
         addSwitchRow(group3, "≡", "默认卸载模块", "App Profile 中「卸载模块」的全局默认值", defaultUnmount) {
             defaultUnmount = it
             saveBool("defaultUnmount", it)
-            Thread { runSu("setprop yuchuan.default_unmount ${if (it) 1 else 0} 2>/dev/null") }.start()
+            applyConfSwitch("default_unmount", it)
         }
         addSwitchRow(group3, "< >", "WebView 调试", "可用于调试 WebUI，请仅在需要时启用", webViewDebug) {
             webViewDebug = it
             saveBool("webViewDebug", it)
             WebView.setWebContentsDebuggingEnabled(it)
+            Toast.makeText(this, if (it) "WebView 调试已启用" else "WebView 调试已关闭", Toast.LENGTH_SHORT).show()
         }
         parent.addView(group3)
     }
@@ -1529,6 +1583,40 @@ class NexMainActivity : Activity() {
         } catch (e: Exception) {
             ""
         }
+    }
+
+    private fun writeNexConf(key: String, value: String): String {
+        val cmd = "mkdir -p /data/adb/nex; " +
+            "grep -v '^$key=' /data/adb/nex/settings.conf > /data/adb/nex/settings.conf.tmp 2>/dev/null; " +
+            "echo '$key=$value' >> /data/adb/nex/settings.conf.tmp; " +
+            "mv -f /data/adb/nex/settings.conf.tmp /data/adb/nex/settings.conf; " +
+            "grep '^$key=' /data/adb/nex/settings.conf"
+        return runSu(cmd).trim()
+    }
+
+    private fun applyConfValue(confKey: String, value: String) {
+        Thread {
+            val receipt = writeNexConf(confKey, value)
+            runOnUiThread {
+                Toast.makeText(this@NexMainActivity,
+                    if (receipt.isNotEmpty()) "已写入：$receipt" else "写入失败（需 Root 权限）",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun applyConfSwitch(confKey: String, value: Boolean) {
+        applyConfValue(confKey, if (value) "1" else "0")
+    }
+
+    private fun countUpdateSources(): Int {
+        var n = 0
+        val out = runSu("ls -1 /data/adb/modules 2>/dev/null")
+        for (id in out.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
+            val u = runSu("cat /data/adb/modules/$id/updateJson 2>/dev/null").trim()
+            if (u.startsWith("http")) n++
+        }
+        return n
     }
 
     private fun runProc(workDir: File, vararg cmd: String): String {
@@ -1651,7 +1739,12 @@ class NexMainActivity : Activity() {
                 if (enable) runSu("rm -f $dir/disable") else runSu("touch $dir/disable")
             }
             runOnUiThread {
-                Toast.makeText(this, "已${if (enable) "启用" else "禁用"}模块，重启后生效", Toast.LENGTH_SHORT).show()
+                if (softReboot) {
+                    Thread { runSu("setprop ctl.restart zygote") }.start()
+                    Toast.makeText(this, "已${if (enable) "启用" else "禁用"}模块，正在软重启", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "已${if (enable) "启用" else "禁用"}模块，重启后生效", Toast.LENGTH_SHORT).show()
+                }
                 cachedModules = cachedModules.map {
                     if (it.id == id) it.copy(enabled = enable) else it
                 }
@@ -1690,7 +1783,12 @@ class NexMainActivity : Activity() {
                 runSu("touch $dir/disable; touch $dir/remove")
             }
             runOnUiThread {
-                Toast.makeText(this, "已标记卸载，重启后生效", Toast.LENGTH_SHORT).show()
+                if (softReboot) {
+                    Thread { runSu("setprop ctl.restart zygote") }.start()
+                    Toast.makeText(this, "已标记卸载，正在软重启", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "已标记卸载，重启后生效", Toast.LENGTH_SHORT).show()
+                }
                 cachedModules = cachedModules.filter { it.id != id }
                 refreshModuleListOnly()
             }
