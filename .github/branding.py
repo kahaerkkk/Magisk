@@ -707,12 +707,31 @@ import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 @Suppress("DEPRECATION", "SetJavaScriptEnabled")
 class WebUiActivity : Activity() {
 
     private lateinit var webView: WebView
+    private val jobs = ConcurrentHashMap<String, SpawnJob>()
+    private val seq = AtomicInteger(1)
+
+    private class SpawnJob(val proc: Process) {
+        val out = StringBuffer()
+        val err = StringBuffer()
+        val lock = Any()
+        var done = false
+        var code = -1
+        var outRead = 0
+        var errRead = 0
+    }
+
+    private fun b64(v: String): String = android.util.Base64.encodeToString(
+        v.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP
+    )
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -753,22 +772,101 @@ class WebUiActivity : Activity() {
 
         webView.addJavascriptInterface(Bridge(), "__yuchuan_bridge")
 
-        val shim = "(function(){" +
-            "function exec(cmd,opts,cb){" +
-            "if(typeof opts==='function'){cb=opts;opts={};}" +
-            "try{var out=window.__yuchuan_bridge.execSync(String(cmd));" +
-            "if(typeof cb==='function')cb(0,out,'');" +
-            "return Promise.resolve({errno:0,stdout:out,stderr:''});" +
-            "}catch(e){" +
-            "if(typeof cb==='function')cb(1,'',String(e));" +
-            "return Promise.reject(e);" +
-            "}}" +
-            "window.ksu=window.ksu||{};" +
-            "window.ksu.exec=exec;" +
-            "window.ksu.execCommand=function(c,cb){return exec(c,{},cb);};" +
-            "window.mmrl=window.mmrl||{};" +
-            "window.mmrl.exec=exec;" +
-            "})();"
+        val shim = """(function(){
+var B=window.__yuchuan_bridge;
+if(!B)return;
+function d64(s){
+  if(!s)return "";
+  try{
+    var b=atob(s),a=new Uint8Array(b.length),i;
+    for(i=0;i<b.length;i++)a[i]=b.charCodeAt(i);
+    if(typeof TextDecoder!=="undefined")return new TextDecoder("utf-8").decode(a);
+    return decodeURIComponent(escape(b));
+  }catch(e){return "";}
+}
+function e64(s){try{return btoa(unescape(encodeURIComponent(s||"")));}catch(e){return "";}}
+function q(s){s=String(s);return "'"+s.replace(/'/g,"'\\''")+"'";}
+function envStr(o){
+  if(!o)return "";
+  var a=[],k;
+  for(k in o){if(Object.prototype.hasOwnProperty.call(o,k))a.push("export "+k+"="+q(o[k])+";");}
+  return a.join(" ");
+}
+function norm(cmd,opts,cb){
+  if(typeof opts==="function"){cb=opts;opts={};}
+  if(typeof opts==="undefined"||opts===null)opts={};
+  return {cmd:String(cmd),opts:opts,cb:typeof cb==="function"?cb:null};
+}
+function exec(cmd,opts,cb){
+  var a=norm(cmd,opts,cb),r,p,errno,out,err,res;
+  try{r=B.execWithOpts(a.cmd,String(a.opts.cwd||""),envStr(a.opts.env));}
+  catch(e){r="1||"+e64(String(e));}
+  p=String(r).split("|");
+  errno=parseInt(p[0],10);if(isNaN(errno))errno=1;
+  out=d64(p[1]||"");err=d64(p[2]||"");
+  if(a.cb){try{a.cb(errno,out,err);}catch(e){}}
+  res={errno:errno,stdout:out,stderr:err};
+  return errno===0?Promise.resolve(res):Promise.reject(res);
+}
+function emitter(){
+  var m={};
+  return {
+    on:function(ev,fn){(m[ev]||(m[ev]=[])).push(fn);return this;},
+    once:function(ev,fn){var s=this,w=function(){s.off(ev,w);fn.apply(null,arguments);};return s.on(ev,w);},
+    off:function(ev,fn){var a=m[ev]||[],i;if(fn){i=a.indexOf(fn);if(i>=0)a.splice(i,1);}else m[ev]=[];return this;},
+    emit:function(ev){var a=(m[ev]||[]).slice(),i;for(i=0;i<a.length;i++){try{a[i].apply(null,Array.prototype.slice.call(arguments,1));}catch(e){}}return a.length>0;}
+  };
+}
+function spawn(cmd,args,opts,cb){
+  if(typeof args==="function"){cb=args;args=[];opts={};}
+  else if(args&&!Array.isArray(args)&&typeof args==="object"){cb=opts;opts=args;args=[];}
+  if(typeof opts==="function"){cb=opts;opts={};}
+  opts=opts||{};args=args||[];
+  var full=String(cmd),i;
+  for(i=0;i<args.length;i++)full+=" "+q(args[i]);
+  var cwd=String(opts.cwd||""),env=envStr(opts.env);
+  if(env)full=env+" "+full;
+  var id="";
+  try{id=B.spawnStart(full,cwd);}catch(e){id="";}
+  var cp=emitter();
+  cp.stdout=emitter();cp.stderr=emitter();
+  cp.stdin={write:function(){},end:function(){}};
+  cp.kill=function(){try{B.spawnKill(id);}catch(e){}return true;};
+  if(cb&&typeof cb==="function")cp.on("exit",cb);
+  if(!id){setTimeout(function(){cp.emit("exit",-1);},0);return cp;}
+  var exited=false;
+  var timer=setInterval(function(){
+    var s="",p,no,ne,code;
+    try{s=B.spawnPoll(id);}catch(e){}
+    p=String(s).split("|");
+    no=d64(p[1]||"");ne=d64(p[2]||"");
+    if(no)cp.stdout.emit("data",no);
+    if(ne)cp.stderr.emit("data",ne);
+    if(p[0]==="1"&&!exited){
+      exited=true;clearInterval(timer);
+      code=parseInt(p[3],10);if(isNaN(code))code=-1;
+      cp.emit("exit",code);
+      try{B.spawnEnd(id);}catch(e){}
+    }
+  },80);
+  return cp;
+}
+function readFile(p){try{return d64(B.readFile(String(p)));}catch(e){return "";}}
+function writeFile(p,c){try{return B.writeFile(String(p),e64(String(c)));}catch(e){return false;}}
+var ksu=window.ksu||(window.ksu={});
+ksu.exec=exec;
+ksu.execCommand=function(c,cb){return exec(c,{},cb);};
+ksu.spawn=spawn;
+ksu.toast=function(m){try{B.toast(String(m));}catch(e){}};
+ksu.fullScreen=function(v){try{B.fullScreen(!!v);}catch(e){}};
+ksu.fs={readFile:readFile,writeFile:writeFile};
+ksu.readFile=readFile;ksu.writeFile=writeFile;
+var mmrl=window.mmrl||(window.mmrl={});
+mmrl.exec=exec;mmrl.execCommand=ksu.execCommand;mmrl.spawn=spawn;
+mmrl.toast=ksu.toast;mmrl.fullScreen=ksu.fullScreen;
+mmrl.fs=ksu.fs;mmrl.readFile=readFile;mmrl.writeFile=writeFile;
+window.__yuchuan_ksu_ready=true;
+})();"""
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -778,6 +876,11 @@ class WebUiActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                view?.evaluateJavascript(shim, null)
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
                 view?.evaluateJavascript(shim, null)
             }
         }
@@ -795,9 +898,136 @@ class WebUiActivity : Activity() {
         }
     }
 
+    override fun onDestroy() {
+        jobs.values.forEach { try { it.proc.destroy() } catch (e: Exception) {} }
+        jobs.clear()
+        super.onDestroy()
+    }
+
     inner class Bridge {
         @JavascriptInterface
         fun execSync(cmd: String): String = runSu(cmd)
+
+        @JavascriptInterface
+        fun execWithOpts(cmd: String, cwd: String, env: String): String {
+            return try {
+                val prefix = (if (cwd.isEmpty()) "" else "cd '$cwd'; ") + env
+                val proc = ProcessBuilder("su", "-c", prefix + cmd)
+                    .redirectErrorStream(false)
+                    .start()
+                val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val err = proc.errorStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val code = proc.waitFor()
+                code.toString() + "|" + b64(out) + "|" + b64(err)
+            } catch (e: Exception) {
+                "1||" + b64(e.message ?: "exec failed")
+            }
+        }
+
+        @JavascriptInterface
+        fun spawnStart(cmd: String, cwd: String): String {
+            return try {
+                val full = if (cwd.isEmpty()) cmd else "cd '$cwd'; $cmd"
+                val proc = ProcessBuilder("su", "-c", full).start()
+                val id = "j" + seq.getAndIncrement()
+                val job = SpawnJob(proc)
+                jobs[id] = job
+                Thread {
+                    try {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).forEachLine {
+                            synchronized(job.lock) { job.out.append(it).append('\n') }
+                        }
+                    } catch (e: Exception) {}
+                }.start()
+                Thread {
+                    try {
+                        proc.errorStream.bufferedReader(Charsets.UTF_8).forEachLine {
+                            synchronized(job.lock) { job.err.append(it).append('\n') }
+                        }
+                    } catch (e: Exception) {}
+                }.start()
+                Thread {
+                    try { proc.waitFor() } catch (e: Exception) {}
+                    synchronized(job.lock) {
+                        job.code = try { proc.exitValue() } catch (e: Exception) { -1 }
+                        job.done = true
+                    }
+                }.start()
+                id
+            } catch (e: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun spawnPoll(id: String): String {
+            val j = jobs[id] ?: return "1|||-1"
+            val o: String
+            val e: String
+            val done: Boolean
+            val code: Int
+            synchronized(j.lock) {
+                o = j.out.substring(j.outRead); j.outRead = j.out.length
+                e = j.err.substring(j.errRead); j.errRead = j.err.length
+                done = j.done; code = j.code
+            }
+            return (if (done) "1" else "0") + "|" + b64(o) + "|" + b64(e) + "|" + code
+        }
+
+        @JavascriptInterface
+        fun spawnKill(id: String) {
+            try { jobs[id]?.proc?.destroy() } catch (e: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun spawnEnd(id: String) {
+            jobs.remove(id)
+        }
+
+        @JavascriptInterface
+        fun toast(msg: String) {
+            runOnUiThread {
+                Toast.makeText(this@WebUiActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun fullScreen(on: Boolean) {
+            runOnUiThread {
+                val v = window.decorView
+                v.systemUiVisibility = if (on) {
+                    android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                } else {
+                    0
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun readFile(path: String): String {
+            val p = path.replace(Regex("[^A-Za-z0-9._/-]"), "")
+            if (p.isEmpty()) return ""
+            return b64(runSu("cat '$p' 2>/dev/null"))
+        }
+
+        @JavascriptInterface
+        fun writeFile(path: String, data: String): Boolean {
+            return try {
+                val p = path.replace(Regex("[^A-Za-z0-9._/-]"), "")
+                if (p.isEmpty()) return false
+                val bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                val tmp = File(cacheDir, "webui_write.tmp")
+                tmp.writeBytes(bytes)
+                val dir = p.substringBeforeLast('/', "")
+                val mk = if (dir.isEmpty()) "" else "mkdir -p '$dir' 2>/dev/null; "
+                runSu(mk + "cp -f '${tmp.absolutePath}' '$p' 2>&1")
+                runSu("test -f '$p' && echo YES").trim() == "YES"
+            } catch (e: Exception) {
+                false
+            }
+        }
     }
 
     private fun fileExistsAsRoot(path: String): Boolean {
