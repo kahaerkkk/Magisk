@@ -97,7 +97,7 @@ blank = '''<?xml version="1.0" encoding="utf-8"?>
 inset = '''<?xml version="1.0" encoding="utf-8"?>
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/ic_launcher_art"
-    android:inset="21dp" />
+    android:inset="30dp" />
 '''
 (root / "app/core/src/main/res/drawable/ic_launcher_art_inset.xml").write_text(inset, encoding="utf-8")
 
