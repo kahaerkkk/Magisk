@@ -78,10 +78,151 @@ sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
 sub("app/apk/src/main/java/com/topjohnwu/magisk/ui/MagiskTheme.kt",
     "val isDarkTheme = mode.isDark(isDark)", "val isDarkTheme = true")
 
-# 4. 资源映射与图标统一入口（不走 adaptive-icon，避免 OEM 桌面重绘裁切）
+# 4. 生成真实 PNG 图标（纯标准库，云编译机无需 Pillow）
+def _png_read(path):
+    import struct
+    import zlib
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit("icon is not a valid PNG: " + str(path))
+    pos, idat = 8, b""
+    w = h = bd = ct = interlace = 0
+    plte = trns = None
+    while pos < len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct, comp, filt, interlace = struct.unpack(">IIBBBBB", body)
+        elif typ == b"IDAT":
+            idat += body
+        elif typ == b"PLTE":
+            plte = body
+        elif typ == b"tRNS":
+            trns = body
+        elif typ == b"IEND":
+            break
+    if bd != 8 or interlace != 0 or ct not in (0, 2, 3, 4, 6):
+        raise SystemExit("icon PNG must be 8-bit non-interlaced RGB/RGBA/gray/palette")
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
+    raw = zlib.decompress(idat)
+    stride = w * ch
+    rows = bytearray(h * stride)
+    prev = bytearray(stride)
+    p = 0
+    for y in range(h):
+        f = raw[p]
+        p += 1
+        line = bytearray(raw[p:p + stride])
+        p += stride
+        if f == 1:
+            for i in range(ch, stride):
+                line[i] = (line[i] + line[i - ch]) & 255
+        elif f == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                b = prev[i]
+                c = prev[i - ch] if i >= ch else 0
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 255
+        rows[y * stride:(y + 1) * stride] = line
+        prev = line
+    px = bytearray(w * h * 4)
+    for i in range(w * h):
+        s, d = i * ch, i * 4
+        if ct == 6:
+            px[d:d + 4] = rows[s:s + 4]
+        elif ct == 2:
+            px[d], px[d + 1], px[d + 2], px[d + 3] = rows[s], rows[s + 1], rows[s + 2], 255
+        elif ct == 0:
+            v = rows[s]
+            px[d], px[d + 1], px[d + 2], px[d + 3] = v, v, v, 255
+        elif ct == 4:
+            v = rows[s]
+            px[d], px[d + 1], px[d + 2], px[d + 3] = v, v, v, rows[s + 1]
+        else:
+            q = rows[s] * 3
+            px[d] = plte[q] if plte else 0
+            px[d + 1] = plte[q + 1] if plte else 0
+            px[d + 2] = plte[q + 2] if plte else 0
+            px[d + 3] = trns[rows[s]] if trns and rows[s] < len(trns) else 255
+    return w, h, px
+
+
+def _png_write(w, h, rgba):
+    import struct
+    import zlib
+    raw = bytearray()
+    stride = w * 4
+    for y in range(h):
+        raw.append(0)
+        raw += rgba[y * stride:(y + 1) * stride]
+    def chunk(t, b):
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
+            chunk(b"IEND", b""))
+
+
+def _make_icon_png(src, size=432, inner=272, bg=(11, 18, 32)):
+    w, h, px = _png_read(src)
+    canvas = bytearray(size * size * 4)
+    for i in range(size * size):
+        d = i * 4
+        canvas[d], canvas[d + 1], canvas[d + 2], canvas[d + 3] = bg[0], bg[1], bg[2], 255
+    scale = min(inner / w, inner / h)
+    dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
+    ox, oy = (size - dw) // 2, (size - dh) // 2
+    for y in range(dh):
+        sy = min(h - 1, int(y / (dh / h)))
+        for x in range(dw):
+            sx = min(w - 1, int(x / (dw / w)))
+            s, d = (sy * w + sx) * 4, ((oy + y) * size + (ox + x)) * 4
+            a = px[s + 3]
+            if a == 255:
+                canvas[d:d + 4] = px[s:s + 4]
+            elif a > 0:
+                canvas[d] = (px[s] * a + bg[0] * (255 - a)) // 255
+                canvas[d + 1] = (px[s + 1] * a + bg[1] * (255 - a)) // 255
+                canvas[d + 2] = (px[s + 2] * a + bg[2] * (255 - a)) // 255
+                canvas[d + 3] = 255
+    return _png_write(size, size, canvas)
+
+
+icon_png = _make_icon_png(art)
+
+# 清掉所有 XML 图标入口（OEM 安装器/桌面会重绘 XML drawable，是灰块和裁切的根因）
+for fp in (root / "app/core/src/main/res").rglob("ic_launcher*.xml"):
+    if fp.name == "ic_launcher_blank.xml":
+        continue
+    fp.unlink()
+
+# 真实 PNG：drawable 主入口 + 各 mipmap 密度一份，任何解析器拿到的都是完整位图
+for rel in (
+    "app/core/src/main/res/drawable-nodpi/ic_launcher_final.png",
+    "app/core/src/main/res/mipmap-hdpi/ic_launcher.png",
+    "app/core/src/main/res/mipmap-xhdpi/ic_launcher.png",
+    "app/core/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+    "app/core/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(icon_png)
+
 sub("app/core/src/main/res/values/resources.xml",
     '<drawable name="ic_launcher">@drawable/ic_logo</drawable>',
-    '<drawable name="ic_launcher">@drawable/ic_launcher_art_inset</drawable>')
+    '<drawable name="ic_launcher">@drawable/ic_launcher_final</drawable>')
 
 sub("app/core/src/main/res/values/themes.xml",
     '@drawable/ic_magisk_padded', '@drawable/ic_launcher_art')
@@ -94,25 +235,6 @@ blank = '''<?xml version="1.0" encoding="utf-8"?>
 '''
 (root / "app/core/src/main/res/drawable/ic_launcher_blank.xml").write_text(blank, encoding="utf-8")
 
-# 唯一图标资源：原图四周留白 30dp 居中，遮罩无论怎么裁都吃不到画面
-icon_drawable = '''<?xml version="1.0" encoding="utf-8"?>
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_launcher_art"
-    android:inset="30dp" />
-'''
-(root / "app/core/src/main/res/drawable/ic_launcher_art_inset.xml").write_text(icon_drawable, encoding="utf-8")
-
-# 所有同名入口一律写成普通 inset drawable（根元素不是 adaptive-icon）
-for rel in (
-    "app/core/src/main/res/drawable-v26/ic_launcher.xml",
-    "app/core/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
-    "app/core/src/main/res/mipmap-anydpi/ic_launcher.xml",
-    "app/core/src/main/res/mipmap/ic_launcher.xml",
-):
-    p = root / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(icon_drawable, encoding="utf-8")
-
 # 5. 替换旧图标引用
 kt_icon_re = re.compile(
     r"(?:com\.topjohnwu\.magisk\.(?:core\.)?)?R\.drawable\.ic_(?:logo|magisk)(?:_padded)?(?:_outline)?\b"
@@ -122,7 +244,7 @@ for base in ("app/apk/src/main/java", "app/core/src/main/java"):
         if "com/yuchuan/nex" in str(fp).replace("\\", "/"):
             continue
         s = fp.read_text(encoding="utf-8")
-        ns = kt_icon_re.sub("R.drawable.ic_launcher_art", s)
+        ns = kt_icon_re.sub("R.drawable.ic_launcher_final", s)
         if ns != s:
             fp.write_text(ns, encoding="utf-8")
 
@@ -1883,6 +2005,39 @@ class NexMainActivity : Activity() {
         }
     }
 
+    private fun exportPatchedBoot(src: File, name: String): String {
+        return if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                }
+                val target = contentResolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                ) ?: return ""
+                contentResolver.openOutputStream(target)?.use { out ->
+                    src.inputStream().use { inp -> inp.copyTo(out) }
+                } ?: return ""
+                "/sdcard/Download/$name"
+            } catch (e: Exception) {
+                ""
+            }
+        } else {
+            try {
+                val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                )
+                dir.mkdirs()
+                val dst = File(dir, name)
+                src.copyTo(dst, overwrite = true)
+                dst.absolutePath
+            } catch (e: Exception) {
+                ""
+            }
+        }
+    }
+
     private fun patchBootImage(input: File, output: File): String {
         val nativeDir = File(applicationInfo.nativeLibraryDir)
         val work = File(cacheDir, "boot_patch_work")
@@ -1912,7 +2067,9 @@ class NexMainActivity : Activity() {
 
         copyIfExists(File(nativeDir, "libmagiskinit.so"), magiskInit)
         copyIfExists(File(nativeDir, "libmagiskpolicy.so"), magiskPolicy)
-        copyIfExists(File(nativeDir, "libmagisk.so"), magiskBin)
+        if (!copyIfExists(File(nativeDir, "libmagisk64.so"), magiskBin)) {
+            copyIfExists(File(nativeDir, "libmagisk.so"), magiskBin)
+        }
         copyIfExists(File(nativeDir, "libmagisk32.so"), magisk32)
         if (!copyIfExists(File(nativeDir, "libstub.so"), stubApk)) {
             try {
@@ -1921,6 +2078,10 @@ class NexMainActivity : Activity() {
                 }
             } catch (_: Exception) {
             }
+        }
+
+        if (!hasRamdisk || !magiskInit.exists() || !magiskBin.exists()) {
+            return "该镜像无可用 ramdisk 或缺少 magiskinit / magisk64 核心，简化修补不适用，请用官方修补方案"
         }
 
         if (hasRamdisk && magiskInit.exists()) {
@@ -1997,27 +2158,46 @@ class NexMainActivity : Activity() {
                         return@Thread
                     }
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                    val dl = File("/sdcard/Download/nex_patched_boot_$ts.img")
-                    runSu("cp -f '${patchOut.absolutePath}' '${dl.absolutePath}' && chmod 644 '${dl.absolutePath}'")
+                    val name = "nex_patched_boot_$ts.img"
+                    val exported = exportPatchedBoot(patchOut, name)
+                    if (exported.isEmpty()) {
+                        runOnUiThread {
+                            AlertDialog.Builder(this)
+                                .setTitle("导出失败")
+                                .setMessage("镜像已生成，但写入 Download 失败，无法刷入。请检查存储权限后重试。")
+                                .setPositiveButton("知道了", null)
+                                .show()
+                        }
+                        return@Thread
+                    }
+                    val hasSu = isRootActive()
                     runOnUiThread {
-                        AlertDialog.Builder(this)
+                        val builder = AlertDialog.Builder(this)
                             .setTitle("修补完成")
-                            .setMessage("已输出到：\n${dl.absolutePath}\n\n是否立即自动备份并刷入 boot 分区？")
-                            .setPositiveButton("备份并刷入") { _, _ ->
+                            .setMessage("已输出到：\n$exported\n\n" +
+                                if (hasSu) "是否立即自动备份并刷入对应分区？"
+                                else "当前未获取 Root，请用 fastboot 或第三方 Recovery 刷入此镜像；刷入重启后即可解锁全部功能。")
+                        if (hasSu) {
+                            builder.setPositiveButton("备份并刷入") { _, _ ->
                                 Thread {
-                                    val dev = runSu("find /dev/block/by-name -name 'boot' 2>/dev/null | head -n 1").trim()
+                                    val dev = runSu(
+                                        "for n in init_boot boot; do " +
+                                        "p=\$(find /dev/block/by-name -maxdepth 1 -name \"\$n\" 2>/dev/null | head -n 1); " +
+                                        "if [ -n \"\$p\" ]; then echo \"\$p\"; break; fi; " +
+                                        "done"
+                                    ).trim()
                                     if (dev.isEmpty()) {
                                         runOnUiThread {
-                                            Toast.makeText(this, "未找到 boot 分区，请手动刷入", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(this, "未找到 boot / init_boot 分区，请用 fastboot 手动刷入", Toast.LENGTH_LONG).show()
                                         }
                                     } else {
                                         val backup = "/sdcard/Download/nex_boot_backup_$ts.img"
                                         runSu("dd if='$dev' of='$backup' bs=4096 2>&1")
-                                        val r = runSu("dd if='${dl.absolutePath}' of='$dev' bs=4096 2>&1")
+                                        val r = runSu("dd if='$exported' of='$dev' bs=4096 2>&1")
                                         runOnUiThread {
                                             AlertDialog.Builder(this)
                                                 .setTitle("刷入完成")
-                                                .setMessage("原分区已备份到：\n$backup\n\n刷入输出：\n${r.take(160)}\n\n重启后生效")
+                                                .setMessage("分区：$dev\n原分区已备份到：\n$backup\n\n刷入输出：\n${r.take(160)}\n\n重启后生效")
                                                 .setPositiveButton("重启") { _, _ ->
                                                     Thread { runSu("reboot") }.start()
                                                 }
@@ -2027,8 +2207,8 @@ class NexMainActivity : Activity() {
                                     }
                                 }.start()
                             }
-                            .setNegativeButton("稍后手动刷入", null)
-                            .show()
+                        }
+                        builder.setNegativeButton("稍后手动刷入", null).show()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -2053,9 +2233,9 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         '<category android:name="android.intent.category.DEFAULT" />',
         m,
     )
-    m2 = re.sub(r'android:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', m2)
+    m2 = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/ic_launcher_final"', m2)
     m2 = re.sub(r'(<application\b(?![^>]*android:icon=)[^>]*?)>',
-                r'\1 android:icon="@mipmap/ic_launcher">', m2, count=1)
+                r'\1 android:icon="@drawable/ic_launcher_final">', m2, count=1)
     if m2 != m:
         mp.write_text(m2, encoding="utf-8")
 
@@ -2064,7 +2244,7 @@ launcher_activity = '''
             android:name="com.yuchuan.nex.NexMainActivity"
             android:exported="true"
             android:label="屿川 Nex"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@drawable/ic_launcher_final"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
