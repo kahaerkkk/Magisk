@@ -1054,6 +1054,7 @@ main_kt = r'''package com.yuchuan.nex
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.ProgressDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -2390,6 +2391,39 @@ class NexMainActivity : Activity() {
         }
     }
 
+    private fun runProcStreaming(workDir: File, vararg cmd: String, onLine: (String) -> Unit): String {
+        return try {
+            val pb = ProcessBuilder(*cmd)
+            pb.directory(workDir)
+            pb.environment()["LD_LIBRARY_PATH"] = applicationInfo.nativeLibraryDir
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val sb = StringBuilder()
+            proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    sb.append(line).append('\n')
+                    try { onLine(line) } catch (e: Exception) {}
+                }
+            }
+            proc.waitFor()
+            sb.toString()
+        } catch (e: Exception) {
+            e.message ?: ""
+        }
+    }
+
+    private fun bootPatchStage(line: String): String? {
+        return when {
+            line.contains("Unpacking boot image") -> "① 解包原厂 boot 镜像"
+            line.contains("Checking ramdisk status") -> "② 检测 ramdisk 状态"
+            line.contains("Patching ramdisk") -> "③ 注入 magiskinit 与 magisk.xz"
+            line.contains("Repacking boot image") -> "④ 重打包 new-boot.img"
+            line.contains("__NEX_CP_BEGIN__") -> "⑤ 校验 ramdisk 注入是否生效"
+            line.startsWith("- ") || line.startsWith("! ") -> "日志：$line"
+            else -> null
+        }
+    }
+
     private fun isRootActive(): Boolean {
         val out = runSu("id")
         return out.contains("uid=0")
@@ -2672,7 +2706,7 @@ class NexMainActivity : Activity() {
         }
     }
 
-    private fun patchBootImage(input: File, output: File): String {
+    private fun patchBootImage(input: File, output: File, onProgress: (String) -> Unit = {}): String {
         val nativeDir = File(applicationInfo.nativeLibraryDir)
         val work = File(cacheDir, "boot_patch_work")
         work.deleteRecursively()
@@ -2687,8 +2721,8 @@ class NexMainActivity : Activity() {
             return "无法写出官方修补脚本"
         }
 
-        // app 私有目录是 noexec 挂载，复制二进制过来 chmod 755 仍会 Permission denied。
-        // APK 的 lib/<abi>/lib*.so 位于 /data/app（可执行分区），用符号链接还原官方文件名。
+        // app 私有 cache 是 noexec 挂载，复制到此处 chmod 也执行不了；
+        // 符号链接指向 /data/app 下真实 lib*.so（可执行分区），让 ./magiskboot 能跑。
         val bins = arrayOf(
             "libmagiskboot.so" to "magiskboot",
             "libmagiskinit.so" to "magiskinit",
@@ -2716,7 +2750,6 @@ class NexMainActivity : Activity() {
                 dst.setExecutable(true, false)
             }
         }
-        // 兼容新旧两代官方脚本的二进制命名（符号链接互备）
         val mag = File(work, "magisk")
         val mag64 = File(work, "magisk64")
         if (!mag.exists() && mag64.exists()) {
@@ -2725,7 +2758,6 @@ class NexMainActivity : Activity() {
         if (!mag64.exists() && mag.exists()) {
             try { android.system.Os.symlink(mag.absolutePath, mag64.absolutePath) } catch (e: Exception) {}
         }
-
         val missing = ArrayList<String>()
         for (need in arrayOf("magiskboot", "magiskinit", "magisk")) {
             if (!File(work, need).exists()) missing.add(need)
@@ -2735,25 +2767,54 @@ class NexMainActivity : Activity() {
         }
 
         val env = "BOOTMODE=true KEEPVERITY=true KEEPFORCEENCRYPT=true "
-        var log = runProc(work, "sh", "-c",
-            env + "MAGISKBIN='${work.absolutePath}' sh '${File(work, "boot_patch.sh").absolutePath}' '${bootCopy.absolutePath}' 2>&1")
+        // 官方 boot_patch.sh 自己用 "cpio <ramdisk> test" 判定 ramdisk 状态：
+        // 0=原厂 1=已注入 Magisk 2=不支持。修补完必须变成 1，否则是假成功镜像。
+        val probe = "echo '__NEX_CP_BEGIN__'; ./magiskboot cpio ramdisk.cpio test 2>&1; rc=\$?; echo '__NEX_CP_RC__'\$rc"
+        onProgress("准备官方修补环境…")
+        var log = runProcStreaming(work, "sh", "-c",
+            env + "MAGISKBIN='${work.absolutePath}' " +
+                "sh '${File(work, "boot_patch.sh").absolutePath}' '${bootCopy.absolutePath}' 2>&1; " + probe) { line ->
+            val st = bootPatchStage(line)
+            if (st != null) onProgress(st)
+        }
         var newBoot = File(work, "new-boot.img")
+        var cpRc = parseCpRc(log)
+        var valid = cpRc == 1 && newBoot.exists() && newBoot.length() >= 1024L
 
-        // 降级：若 app 私有目录执行被 SELinux/noexec 拒，改在 /data/local/tmp 用 root shell 跑
-        if ((!newBoot.exists() || newBoot.length() < 1024L) && log.contains("Permission denied")) {
+        // 主路径没真正注入（或 noexec 被拒）→ 换 /data/local/tmp 真实复制二进制重跑
+        if (!valid) {
+            onProgress("校验未过，切换 /data/local/tmp 真实二进制重跑…")
             val tmp = "/data/local/tmp/nex_boot_patch"
-            val prep = runSu("rm -rf '$tmp' && mkdir -p '$tmp' && cp -r '${work.absolutePath}/.' '$tmp/' && chmod -R 755 '$tmp' 2>&1")
-            val log2 = runSu("cd '$tmp' && " + env + "MAGISKBIN='$tmp' sh boot_patch.sh boot.img 2>&1")
-            newBoot = File(work, "new-boot.img")
-            runSu("cp -f '$tmp/new-boot.img' '${newBoot.absolutePath}' 2>/dev/null && chmod 644 '${newBoot.absolutePath}'")
-            log = log + "\n--- root 路径 ---\n" + prep + "\n" + log2
+            runSu("rm -rf '$tmp' && mkdir -p '$tmp' && cp -rL '${work.absolutePath}/.' '$tmp/' && chmod -R 755 '$tmp' 2>&1")
+            val log2 = runSu("cd '$tmp' && " + env + "MAGISKBIN='$tmp' " +
+                "sh boot_patch.sh boot.img 2>&1; " + probe)
+            runSu("cp -f '$tmp/new-boot.img' '${newBoot.absolutePath}' 2>/dev/null; chmod 644 '${newBoot.absolutePath}'")
+            log = log + "\n--- /data/local/tmp 重跑 ---\n" + log2
+            cpRc = parseCpRc(log2)
+            valid = cpRc == 1 && newBoot.exists() && newBoot.length() >= 1024L
         }
 
-        if (!newBoot.exists() || newBoot.length() < 1024L) {
-            return "官方修补未生成有效镜像：\n${log.take(1400)}"
+        if (!valid) {
+            val why = when {
+                cpRc == 0 -> "ramdisk 仍是原厂状态（cpio test=0），magiskinit / magisk.xz 没注入进去"
+                cpRc == 2 -> "ramdisk 被不支持的程序改过（cpio test=2）"
+                else -> "cpio 注入校验未通过（rc=$cpRc）"
+            }
+            return "修补未生效，已阻止导出坏镜像：\n$why\n\n${log.take(1400)}"
         }
         newBoot.copyTo(output, overwrite = true)
         return "修补成功"
+    }
+
+    private fun parseCpRc(log: String): Int {
+        val i = log.lastIndexOf("__NEX_CP_RC__")
+        if (i < 0) return -1
+        val tail = log.substring(i + "__NEX_CP_RC__".length).trim()
+        val n = StringBuilder()
+        for (c in tail) {
+            if (c in '0'..'9' || c == '-') n.append(c) else break
+        }
+        return try { n.toString().toInt() } catch (e: Exception) { -1 }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -2793,17 +2854,29 @@ class NexMainActivity : Activity() {
                 }
             }.start()
         } else if (requestCode == 2001) {
+            val dlg = ProgressDialog(this).apply {
+                setTitle("正在修补 Boot 镜像")
+                setMessage("准备中…")
+                setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+                isIndeterminate = true
+                setCancelable(false)
+                setCanceledOnTouchOutside(false)
+            }
+            dlg.show()
+            val stage: (String) -> Unit = { s2 -> runOnUiThread { if (!isFinishing) dlg.setMessage(s2) } }
             Thread {
                 try {
+                    stage("读取所选镜像…")
                     val bootIn = File(cacheDir, "selected_boot.img")
                     contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(bootIn).use { output -> input.copyTo(output) }
                     }
                     val patchOut = File(cacheDir, "patched_boot.img")
                     patchOut.delete()
-                    val log = patchBootImage(bootIn, patchOut)
+                    val log = patchBootImage(bootIn, patchOut, stage)
                     if (!patchOut.exists() || patchOut.length() < 1024L) {
                         runOnUiThread {
+                            dlg.dismiss()
                             AlertDialog.Builder(this)
                                 .setTitle("修补结果")
                                 .setMessage(log)
@@ -2812,11 +2885,13 @@ class NexMainActivity : Activity() {
                         }
                         return@Thread
                     }
+                    stage("⑥ 导出到 Download…")
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                     val name = "nex_patched_boot_$ts.img"
                     val exported = exportPatchedBoot(patchOut, name)
                     if (exported.isEmpty()) {
                         runOnUiThread {
+                            dlg.dismiss()
                             AlertDialog.Builder(this)
                                 .setTitle("导出失败")
                                 .setMessage("镜像已生成，但写入 Download 失败，无法刷入。请检查存储权限后重试。")
@@ -2825,8 +2900,10 @@ class NexMainActivity : Activity() {
                         }
                         return@Thread
                     }
+                    stage("检查 SU 状态…")
                     val hasSu = isRootActive()
                     runOnUiThread {
+                        dlg.dismiss()
                         val builder = AlertDialog.Builder(this)
                             .setTitle("修补完成")
                             .setMessage("已输出到：\n$exported\n\n" +
@@ -2867,6 +2944,7 @@ class NexMainActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        dlg.dismiss()
                         Toast.makeText(this, "修补失败: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
