@@ -1507,7 +1507,7 @@ class NexMainActivity : Activity() {
             setTextColor(if (active) greenAccent else redAccent)
         })
         leftCol.addView(TextView(this).apply {
-            text = if (active) "版本：$verLabel" else "点击安装 / 修补 Boot"
+            text = statusHint(active)
             textSize = 13f
             setTextColor(if (active) Color.parseColor("#B8D8C0") else Color.parseColor("#F4B8B5"))
             setPadding(0, dp(6), 0, 0)
@@ -2425,6 +2425,21 @@ class NexMainActivity : Activity() {
         }
     }
 
+    private fun magiskdBinPresent(): Boolean {
+        return try {
+            File("/system/bin/su").exists() || File("/system/xbin/su").exists() ||
+                File("/system/bin/magisk").exists() || File("/data/adb/magisk/magisk").exists()
+        } catch (e: Exception) { false }
+    }
+
+    private fun statusHint(active: Boolean): String {
+        if (active) return "版本：${versionLabel()}"
+        return if (magiskdBinPresent())
+            "magiskd 已启动 · 等待 SU 授权（重装本 App 触发弹窗并点允许）"
+        else
+            "magiskd 未启动 · 请刷入本 App 修补的 boot 镜像"
+    }
+
     private fun isRootActive(): Boolean {
         val out = runSu("id")
         return out.contains("uid=0")
@@ -3073,5 +3088,43 @@ for rel in ("app/apk/src/main/AndroidManifest.xml", "app/core/src/main/AndroidMa
         m = m.replace("</application>", launcher_activity + "    </application>", 1)
         mp.write_text(m, encoding="utf-8")
         break
+
+
+# 9. 编译期统一管理器身份：把 magiskd / App 认定为 Manager 的包名改成屿川 Nex
+# 只替换「引号内完整字符串」，不动 package 声明与目录结构，不破坏编译。
+MGR_OLD = "com.topjohnwu.magisk"
+MGR_NEW = "com.yuchuan.nex"
+
+def patch_manager_identity():
+    exts = {".cpp", ".hpp", ".h", ".c", ".cc", ".kt", ".java", ".xml",
+            ".gradle", ".kts", ".rs", ".py", ".sh", ".prop", ".json"}
+    skip = {".git", "build", ".gradle", "out", ".cxx", "node_modules"}
+    pat = re.compile(r'(["\'])' + re.escape(MGR_OLD) + r'(["\'])')
+    hits = []
+    for base in ("native", "app", "scripts"):
+        b = root / base
+        if not b.is_dir():
+            continue
+        for f in b.rglob("*"):
+            if not f.is_file() or f.suffix.lower() not in exts:
+                continue
+            if any(x in skip for x in f.parts):
+                continue
+            try:
+                txt = f.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            ns, n = pat.subn(lambda m: m.group(1) + MGR_NEW + m.group(2), txt)
+            if n:
+                f.write_text(ns, encoding="utf-8")
+                hits.append((str(f.relative_to(root)), n))
+    if hits:
+        print("manager identity -> %s (%d files):" % (MGR_NEW, len(hits)))
+        for rel, n in hits:
+            print("   %s x%d" % (rel, n))
+    else:
+        print("manager identity: no quoted '%s' literal found (see build log)" % MGR_OLD)
+
+patch_manager_identity()
 
 print("All YuChuan Nex release UI patches applied.")
