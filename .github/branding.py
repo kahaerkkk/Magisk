@@ -2419,6 +2419,7 @@ class NexMainActivity : Activity() {
             line.contains("Patching ramdisk") -> "③ 注入 magiskinit 与 magisk.xz"
             line.contains("Repacking boot image") -> "④ 重打包 new-boot.img"
             line.contains("__NEX_CP_BEGIN__") -> "⑤ 校验 ramdisk 注入是否生效"
+            line.contains("__NEX_SELF_BEGIN__") -> "⑦ 对导出镜像自校验（刷前定死）"
             line.startsWith("- ") || line.startsWith("! ") -> "日志：$line"
             else -> null
         }
@@ -2706,6 +2707,58 @@ class NexMainActivity : Activity() {
         }
     }
 
+    private fun selfVerifyImage(img: File): String {
+        val nativeDir = File(applicationInfo.nativeLibraryDir)
+        val vd = File(cacheDir, "boot_verify_work")
+        vd.deleteRecursively(); vd.mkdirs()
+        val mb = File(nativeDir, "libmagiskboot.so")
+        if (!mb.exists() || mb.length() <= 0L) return "自校验不可用：缺 libmagiskboot.so"
+        val probe = "echo '__NEX_SELF_BEGIN__'; ./magiskboot unpack boot.img >/dev/null 2>&1; " +
+            "./magiskboot cpio ramdisk.cpio test 2>&1; rc=\$?; echo '__NEX_SELF_RC__'\$rc; " +
+            "echo '__NEX_CFG_BEGIN__'; ./magiskboot cpio ramdisk.cpio 'extract .backup/.magisk nxcfg' >/dev/null 2>&1; " +
+            "cat nxcfg 2>/dev/null; echo '__NEX_CFG_END__'"
+        val link = File(vd, "magiskboot")
+        val linked = try {
+            android.system.Os.symlink(mb.absolutePath, link.absolutePath); true
+        } catch (e: Exception) { false }
+        if (!linked) { mb.copyTo(link, overwrite = true); link.setExecutable(true, false) }
+        img.copyTo(File(vd, "boot.img"), overwrite = true)
+        val out = runProc(vd, "sh", "-c", probe)
+        val rc = parseSelfRc(out)
+        val cfg = extractCfg(out)
+        val missing = ArrayList<String>()
+        for (k in arrayOf("KEEPVERITY", "KEEPFORCEENCRYPT", "SHA1")) {
+            if (!cfg.contains(k + "=")) missing.add(k)
+        }
+        val cfgOk = cfg.isNotBlank() && missing.isEmpty()
+        val head = when (rc) {
+            1 -> if (cfgOk)
+                "镜像自校验：通过（cpio test=1，config 完整，ramdisk 已注入 magiskinit / magisk.xz）"
+                else "镜像自校验：失败（cpio test=1 但 config 缺 " + missing.joinToString(", ") + "，刷了 magiskd 也起不来）"
+            0 -> "镜像自校验：失败（cpio test=0，ramdisk 仍是原厂，刷了也不会起 magiskd）"
+            2 -> "镜像自校验：失败（cpio test=2，被不支持的程序改过）"
+            else -> "镜像自校验：无法判定（rc=$rc，magiskboot unpack 没跑起来）"
+        }
+        return head + "\n\ncpio test rc=$rc\n\n.backup/.magisk config：\n" +
+            (cfg.ifBlank { "（读不到 config）" }) + "\n\n" + out.takeLast(500)
+    }
+
+    private fun parseSelfRc(log: String): Int {
+        val i = log.lastIndexOf("__NEX_SELF_RC__")
+        if (i < 0) return -1
+        val tail = log.substring(i + "__NEX_SELF_RC__".length).trim()
+        val n = StringBuilder()
+        for (c in tail) { if (c in '0'..'9' || c == '-') n.append(c) else break }
+        return try { n.toString().toInt() } catch (e: Exception) { -1 }
+    }
+
+    private fun extractCfg(log: String): String {
+        val a = log.indexOf("__NEX_CFG_BEGIN__")
+        val b = log.lastIndexOf("__NEX_CFG_END__")
+        if (a < 0 || b <= a) return ""
+        return log.substring(a + "__NEX_CFG_BEGIN__".length, b).trim()
+    }
+
     private fun patchBootImage(input: File, output: File, onProgress: (String) -> Unit = {}): String {
         val nativeDir = File(applicationInfo.nativeLibraryDir)
         val work = File(cacheDir, "boot_patch_work")
@@ -2900,15 +2953,29 @@ class NexMainActivity : Activity() {
                         }
                         return@Thread
                     }
-                    stage("检查 SU 状态…")
+                    stage("⑦ 对导出镜像自校验（刷前定死）…")
+                    val vr = selfVerifyImage(File(exported))
+                    val vrOk = vr.startsWith("镜像自校验：通过")
                     val hasSu = isRootActive()
                     runOnUiThread {
                         dlg.dismiss()
+                        if (!vrOk) {
+                            AlertDialog.Builder(this)
+                                .setTitle("镜像自校验失败 · 已阻止刷入")
+                                .setMessage("文件：\n$exported\n\n$vr\n\n这张弹窗截图发我，按 rc / config 缺项一次修掉，别刷这个文件。")
+                                .setPositiveButton("知道了", null)
+                                .show()
+                            return@runOnUiThread
+                        }
+                        val fname = File(exported).name
+                        val cmd = "fastboot flash boot $fname"
                         val builder = AlertDialog.Builder(this)
-                            .setTitle("修补完成")
-                            .setMessage("已输出到：\n$exported\n\n" +
-                                if (hasSu) "是否立即自动备份并刷入对应分区？"
-                                else "当前未获取 Root，请用 fastboot 或第三方 Recovery 刷入此镜像；刷入重启后即可解锁全部功能。")
+                            .setTitle("修补完成 · 自校验通过")
+                            .setMessage("已输出到：\n$exported\n\n$vr\n\n" +
+                                "电脑进 fastboot 后执行（文件名别选错）：\n  $cmd\n  fastboot reboot\n\n" +
+                                "重启进桌面才会变绿「工作中」；仍红就把本弹窗截图发我。\n\n" +
+                                if (hasSu) "也可点下面「备份并刷入」由 App 直接写分区。"
+                                else "当前未获取 Root，只能走 fastboot / 第三方 Recovery。")
                         if (hasSu) {
                             builder.setPositiveButton("备份并刷入") { _, _ ->
                                 Thread {
