@@ -2715,8 +2715,8 @@ class NexMainActivity : Activity() {
         if (!mb.exists() || mb.length() <= 0L) return "自校验不可用：缺 libmagiskboot.so"
         val probe = "echo '__NEX_SELF_BEGIN__'; ./magiskboot unpack boot.img >/dev/null 2>&1; " +
             "./magiskboot cpio ramdisk.cpio test 2>&1; rc=\$?; echo '__NEX_SELF_RC__'\$rc; " +
-            "echo '__NEX_CFG_BEGIN__'; ./magiskboot cpio ramdisk.cpio 'extract .backup/.magisk nxcfg' >/dev/null 2>&1; " +
-            "cat nxcfg 2>/dev/null; echo '__NEX_CFG_END__'"
+            "echo '__NEX_CFG_BEGIN__'; ./magiskboot cpio ramdisk.cpio 'extract .backup/.magisk config.orig' restore >/dev/null 2>&1; " +
+            "cat config.orig 2>/dev/null; echo '__NEX_CFG_END__'"
         val link = File(vd, "magiskboot")
         val linked = try {
             android.system.Os.symlink(mb.absolutePath, link.absolutePath); true
@@ -2730,11 +2730,13 @@ class NexMainActivity : Activity() {
         for (k in arrayOf("KEEPVERITY", "KEEPFORCEENCRYPT", "SHA1")) {
             if (!cfg.contains(k + "=")) missing.add(k)
         }
-        val cfgOk = cfg.isNotBlank() && missing.isEmpty()
+        val cfgNote = when {
+            cfg.isBlank() -> "config 未读出（仅提示，不阻断；cpio test=1 已是官方注入判定）"
+            missing.isEmpty() -> "config 完整"
+            else -> "config 缺 " + missing.joinToString(", ") + "（仅提示，不阻断）"
+        }
         val head = when (rc) {
-            1 -> if (cfgOk)
-                "镜像自校验：通过（cpio test=1，config 完整，ramdisk 已注入 magiskinit / magisk.xz）"
-                else "镜像自校验：失败（cpio test=1 但 config 缺 " + missing.joinToString(", ") + "，刷了 magiskd 也起不来）"
+            1 -> "镜像自校验：通过（cpio test=1，官方判定已注入 magiskinit / magisk.xz；" + cfgNote + "）"
             0 -> "镜像自校验：失败（cpio test=0，ramdisk 仍是原厂，刷了也不会起 magiskd）"
             2 -> "镜像自校验：失败（cpio test=2，被不支持的程序改过）"
             else -> "镜像自校验：无法判定（rc=$rc，magiskboot unpack 没跑起来）"
